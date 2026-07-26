@@ -38,4 +38,4 @@ charts:
     version: "2.24.0"
   cloudprem:
     chart: datadog/cloudprem
-    version: "0.4.5"
+    version: "0.4.6"
