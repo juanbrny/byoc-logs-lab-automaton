@@ -1,0 +1,8 @@
+# Managed by Ansible (os_prep role).
+{% for server in os_prep_ntp_servers %}
+{{ 'pool' if 'pool' in server else 'server' }} {{ server }} iburst
+{% endfor %}
+driftfile /var/lib/chrony/drift
+makestep 1.0 3
+rtcsync
+logdir /var/log/chrony

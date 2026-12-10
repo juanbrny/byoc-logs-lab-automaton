@@ -1,0 +1,55 @@
+---
+# Switch a running cluster between the ingestion and the search phase.
+#   ansible-playbook phase.yml -e byoc_phase=search
+#   ansible-playbook phase.yml -e byoc_phase=ingest
+#
+# Applies the BYOC Logs sizing and the OP Worker autoscaling range of the
+# phase (byoc_phases, op_worker_phases), then checks the zone balance.
+# Stop the load generator before you run this, and wait about 5 minutes so
+# the indexers can publish their data; start it again afterwards.
+- name: Switch the BYOC Logs phase
+  hosts: k8s_control
+  gather_facts: true
+  become: "{{ k8s_control_on_node }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+    K8S_AUTH_KUBECONFIG: "{{ kubeconfig_path }}"
+  pre_tasks:
+    - name: Load the storage backend contract
+      ansible.builtin.include_vars: "vars/storage_{{ s3_backend }}.yml"
+
+    - name: Assert the phase is valid
+      ansible.builtin.assert:
+        that: byoc_phase in ['ingest', 'search']
+        fail_msg: "Run with -e byoc_phase=ingest or -e byoc_phase=search."
+        quiet: true
+  tasks:
+    - name: Resolve the S3 credentials
+      ansible.builtin.include_role:
+        name: s3_credentials
+
+    - name: Apply the BYOC Logs sizing of the phase
+      ansible.builtin.include_role:
+        name: byoc_logs
+
+    - name: Apply the OP Worker range of the phase
+      ansible.builtin.include_role:
+        name: op_worker
+
+    - name: Wait for the BYOC Logs rollout
+      ansible.builtin.command: >-
+        kubectl rollout status {{ item }} -n {{ byoc_namespace }} --timeout=600s
+      loop:
+        - "statefulset/{{ byoc_release_name }}-cloudprem-indexer"
+        - "statefulset/{{ byoc_release_name }}-cloudprem-searcher"
+      changed_when: false
+
+    # Scaling the indexer StatefulSet down removes the highest ordinals. Their
+    # local-path volumes pin the rest, so the remaining indexers can end up
+    # uneven across the zones. The check shows it; the fix is manual because
+    # it deletes an indexer volume: kubectl delete pvc <claim> && kubectl delete pod <pod>
+    - name: Check that each component is even across the zones
+      when: byoc_zone_spread | default(false) | bool
+      ansible.builtin.include_role:
+        name: verify
+        tasks_from: zone_balance

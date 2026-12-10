@@ -2,3 +2,28 @@
 datadog_helm_repo: https://helm.datadoghq.com
 datadog_namespace: datadog
 datadog_env_tag: dev
+
+# Node labels and pod labels that become Datadog tags.
+datadog_node_labels_as_tags:
+  topology.kubernetes.io/zone: fd_zone
+  byoc/esxi-host: esxi_host
+datadog_pod_labels_as_tags:
+  app.kubernetes.io/component: byoc_component
+
+# DogStatsD on a host port, so BYOC Logs pods can send metrics to the local Agent.
+datadog_dogstatsd_host_port: 8125
+
+# k3s kubelets use self-signed serving certificates.
+datadog_kubelet_tls_verify: false
+
+# Namespaces whose container logs the Agent does not collect.
+datadog_exclude_log_namespaces: [loadgen]
+
+# Tolerations for the node Agent, so it also runs on tainted nodes.
+datadog_agent_tolerations:
+  - key: byoc/role
+    operator: Exists
+    effect: NoSchedule
+
+# Requests and limits of the node Agent container. Empty = operator defaults.
+datadog_agent_resources: {}

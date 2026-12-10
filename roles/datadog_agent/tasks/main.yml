@@ -14,7 +14,7 @@
     create_namespace: true
     update_repo_cache: true
     wait: true            # GATE: operator ready before applying a DatadogAgent
-    wait_timeout: 180s
+    timeout: 180s
 
 - name: Create Datadog API key secret
   kubernetes.core.k8s:
@@ -27,6 +27,7 @@
       type: Opaque
       stringData:
         api-key: "{{ datadog_api_key }}"
+  no_log: true            # keep the API key out of the output
 
 - name: Apply DatadogAgent (cluster monitors itself)
   kubernetes.core.k8s:

@@ -1,4 +1,14 @@
 ---
+# Runs on every lab_node host in one play. Tasks run in step on all hosts, so
+# the first server is installed before the others join it:
+#   1. first server (cluster-init when there are several servers)
+#   2. the other servers, one at a time (etcd adds one member at a time)
+#   3. the agents
+- name: Set the k3s role of this node
+  ansible.builtin.set_fact:
+    k3s_mode: "{{ 'server' if inventory_hostname in k3s_server_hosts else 'agent' }}"
+    k3s_service: "{{ 'k3s' if inventory_hostname in k3s_server_hosts else 'k3s-agent' }}"
+
 - name: Disable firewalld (lab only)
   ansible.builtin.systemd:
     name: firewalld
@@ -13,55 +23,88 @@
   changed_when: false
   failed_when: false
 
-- name: Install k3s {{ k3s_version }}
-  when: k3s_version not in (k3s_current.stdout | default(''))
-  block:
-    - name: Create working dir
-      ansible.builtin.file:
-        path: "{{ k3s_install_dir }}"
-        state: directory
-        mode: "0750"
+- name: Create working dir
+  ansible.builtin.file:
+    path: "{{ k3s_install_dir }}"
+    state: directory
+    mode: "0750"
 
-    - name: Download k3s install script
-      ansible.builtin.get_url:
-        url: https://get.k3s.io
-        dest: "{{ k3s_install_dir }}/install.sh"
-        mode: "0750"
+- name: Download k3s install script
+  ansible.builtin.get_url:
+    url: https://get.k3s.io
+    dest: "{{ k3s_install_dir }}/install.sh"
+    mode: "0750"
 
-    - name: Run k3s installer
-      ansible.builtin.command: "{{ k3s_install_dir }}/install.sh"
-      environment:
-        INSTALL_K3S_VERSION: "{{ k3s_version }}"
-      changed_when: true
+- name: Install the first server
+  when: inventory_hostname == lab_node_name
+  ansible.builtin.include_tasks: install.yml
 
-- name: Wait for the node to be Ready
+- name: Read the join token from the first server
+  when: (ansible_play_hosts | length) > 1
+  ansible.builtin.slurp:
+    src: /var/lib/rancher/k3s/server/node-token
+  delegate_to: "{{ lab_node_name }}"
+  run_once: true
+  register: k3s_token_file
+  no_log: true
+
+- name: Share the join token with the other nodes
+  when: k3s_token_file.content is defined
+  ansible.builtin.set_fact:
+    k3s_join_token: "{{ k3s_token_file.content | b64decode | trim }}"
+  no_log: true
+
+- name: Join the other servers, one at a time
+  when:
+    - k3s_mode == 'server'
+    - inventory_hostname != lab_node_name
+  ansible.builtin.include_tasks: install.yml
+  # include_tasks cannot throttle; install.yml throttles its own tasks
+
+- name: Join the agents
+  when: k3s_mode == 'agent'
+  ansible.builtin.include_tasks: install.yml
+
+- name: Wait until every node is Ready
   ansible.builtin.command: >
-    /usr/local/bin/k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+    /usr/local/bin/k3s kubectl wait --for=condition=Ready node --all --timeout=300s
+  delegate_to: "{{ lab_node_name }}"
+  run_once: true
   changed_when: false
+
+- name: Check that every inventory node joined the cluster
+  ansible.builtin.command: /usr/local/bin/k3s kubectl get nodes -o name
+  delegate_to: "{{ lab_node_name }}"
+  run_once: true
+  register: k3s_nodes
+  changed_when: false
+  failed_when: (k3s_nodes.stdout_lines | length) < (ansible_play_hosts | length)
 
 # The kubeconfig export below is only needed when the WORKSTATION drives the
 # cluster (LAN model). When k8s work runs on the node (default), play 2 reads
 # /etc/rancher/k3s/k3s.yaml directly, so all three tasks are skipped.
-- name: Read kubeconfig from the node
-  ansible.builtin.slurp:
-    src: /etc/rancher/k3s/k3s.yaml
-  register: k3s_kubeconfig
-  when: not (k8s_control_on_node | bool)
+- name: Export the kubeconfig (LAN model only)
+  when:
+    - not (k8s_control_on_node | bool)
+    - inventory_hostname == lab_node_name
+  block:
+    - name: Read kubeconfig from the node
+      ansible.builtin.slurp:
+        src: /etc/rancher/k3s/k3s.yaml
+      register: k3s_kubeconfig
 
-- name: Ensure local kubeconfig dir exists
-  ansible.builtin.file:
-    path: "{{ kubeconfig_local_path | dirname }}"
-    state: directory
-    mode: "0700"
-  delegate_to: localhost
-  become: false
-  when: not (k8s_control_on_node | bool)
+    - name: Ensure local kubeconfig dir exists
+      ansible.builtin.file:
+        path: "{{ kubeconfig_local_path | dirname }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
 
-- name: Write kubeconfig locally, pointing at the node IP
-  ansible.builtin.copy:
-    content: "{{ k3s_kubeconfig.content | b64decode | replace('127.0.0.1', node_ip) }}"
-    dest: "{{ kubeconfig_local_path }}"
-    mode: "0600"
-  delegate_to: localhost
-  become: false
-  when: not (k8s_control_on_node | bool)
+    - name: Write kubeconfig locally, pointing at the node IP
+      ansible.builtin.copy:
+        content: "{{ k3s_kubeconfig.content | b64decode | replace('127.0.0.1', node_ip) }}"
+        dest: "{{ kubeconfig_local_path }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false

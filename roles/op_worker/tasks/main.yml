@@ -1,0 +1,56 @@
+---
+- name: Create or update the OP pipeline through the Datadog API
+  ansible.builtin.include_tasks: pipeline.yml
+  when:
+    - op_pipeline_id | length == 0
+    - datadog_app_key | length > 0
+
+- name: Skip the OP Worker when no pipeline is configured
+  ansible.builtin.debug:
+    msg: >-
+      op_pipeline_id and datadog_app_key are both empty, so the OP Worker is
+      not installed. See roles/op_worker/defaults/main.yml.
+  when: op_pipeline_id | length == 0
+
+- name: Install the OP Worker
+  when: op_pipeline_id | length > 0
+  block:
+    - name: Create the OP Worker namespace
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ op_namespace }}"
+
+    - name: Create the Datadog API key secret
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: datadog-secret
+            namespace: "{{ op_namespace }}"
+          type: Opaque
+          stringData:
+            api-key: "{{ datadog_api_key }}"
+      no_log: true        # keep the API key out of the output
+
+    - name: Add Datadog helm repo
+      kubernetes.core.helm_repository:
+        name: datadog
+        repo_url: https://helm.datadoghq.com
+        force_update: true
+
+    - name: Install the OP Worker chart
+      kubernetes.core.helm:
+        name: "{{ op_release_name }}"
+        chart_ref: "{{ charts.op_worker.chart }}"
+        chart_version: "{{ charts.op_worker.version }}"
+        release_namespace: "{{ op_namespace }}"
+        update_repo_cache: true
+        values: >-
+          {{ lookup('template', 'op-worker-values.yaml.j2') | from_yaml
+             | combine(op_extra_values, recursive=True) }}
+        wait: true
+        timeout: 300s

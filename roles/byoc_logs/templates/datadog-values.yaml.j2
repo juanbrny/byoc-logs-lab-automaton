@@ -1,10 +1,59 @@
+{% set phase = byoc_phases[byoc_phase] %}
+{% macro spread(component, settings) -%}
+{% if byoc_zone_spread and (settings.replicas | default(1) | int) >= 2 %}
+  topologySpreadConstraints:
+{% for key, rule in [('topology.kubernetes.io/zone', 'DoNotSchedule'), ('kubernetes.io/hostname', 'ScheduleAnyway')] %}
+    - maxSkew: 1
+      topologyKey: {{ key }}
+      whenUnsatisfiable: {{ rule }}
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/instance: {{ byoc_release_name }}
+          app.kubernetes.io/component: {{ component }}
+{% endfor %}
+{% endif %}
+{%- endmacro %}
+{% macro sizing(settings) -%}
+{% if settings.replicas is defined %}
+  replicaCount: {{ settings.replicas }}
+{% endif %}
+{% if settings.podSize is defined %}
+  podSize: {{ settings.podSize }}
+{% endif %}
+{% if settings.resources is defined %}
+  resources: {{ settings.resources | to_json }}
+{% endif %}
+{%- endmacro %}
 datadog:
   site: {{ datadog_site }}
   apiKeyExistingSecret: datadog-secret
 
 environment:
-  AWS_REGION: {{ s3_region }}
+  - name: AWS_REGION
+    value: {{ s3_region }}
+{% if s3_ca_file %}
+  - name: SSL_CERT_FILE
+    value: /etc/ssl/certs/ca-certificates.crt
+{% endif %}
 
+# S3 credentials for every component, standalone compactors included.
+environmentFrom:
+  - secretRef:
+      name: byoc-logs-minio-credentials
+
+{% if s3_ca_file %}
+# System CA bundle plus the private S3 CA, in place of the image bundle.
+volumes:
+  - name: ca-bundle
+    configMap:
+      name: byoc-logs-ca-bundle
+volumeMounts:
+  - name: ca-bundle
+    mountPath: /etc/ssl/certs/ca-certificates.crt
+    subPath: ca-certificates.crt
+    readOnly: true
+
+{% endif %}
 serviceAccount:
   create: true
   name: byoc-logs
@@ -16,41 +65,46 @@ config:
       endpoint: {{ s3_endpoint }}
       # required for MinIO/AIStor (and most S3-compatible backends)
       force_path_style_access: {{ s3_force_path_style | lower }}
+{% if byoc_searcher_config | default({}) %}
+  # Explicit searcher settings. With searcher resources set, the chart skips its
+  # podSize presets, so every searcher setting must be listed here.
+  searcher: {{ byoc_searcher_config | to_json }}
+{% endif %}
 
 metastore:
   extraEnvFrom:
     - secretRef:
         name: byoc-logs-metastore-uri
-    - secretRef:
-        name: byoc-logs-minio-credentials
+{{ sizing(phase.metastore | default({})) }}
+{{ spread('metastore', phase.metastore | default({'replicas': 2})) }}
 
 indexer:
-  replicaCount: {{ byoc_indexer_replicas }}
-  podSize: {{ byoc_pod_size }}
   persistentVolume:
     enabled: true
     storage: {{ byoc_indexer_pv_size }}
     storageClass: {{ default_storage_class }}
-  extraEnvFrom:
-    - secretRef:
-        name: byoc-logs-minio-credentials
+{{ sizing(phase.indexer | default({})) }}
+{{ spread('indexer', phase.indexer | default({})) }}
 
 searcher:
-  replicaCount: {{ byoc_searcher_replicas }}
-  podSize: {{ byoc_pod_size }}
-  extraEnvFrom:
-    - secretRef:
-        name: byoc-logs-minio-credentials
+{{ sizing(phase.searcher | default({})) }}
+{{ spread('searcher', phase.searcher | default({})) }}
 
-controlPlane:
-  extraEnvFrom:
-    - secretRef:
-        name: byoc-logs-minio-credentials
+control_plane:
+{{ sizing(phase.control_plane | default({})) }}
+{{ spread('control-plane', phase.control_plane | default({})) }}
 
 janitor:
-  extraEnvFrom:
-    - secretRef:
-        name: byoc-logs-minio-credentials
+{{ sizing(phase.janitor | default({})) }}
+{{ spread('janitor', phase.janitor | default({})) }}
+
+{% set compactor = phase.compactor | default({'replicas': 0}) %}
+enableStandaloneCompactors: {{ ((compactor.replicas | int) > 0) | lower }}
+{% if (compactor.replicas | int) > 0 %}
+compactor:
+{{ sizing(compactor) }}
+{{ spread('compactor', compactor) }}
+{% endif %}
 
 ingress:
   internal:

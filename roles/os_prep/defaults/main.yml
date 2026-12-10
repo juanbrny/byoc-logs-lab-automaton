@@ -1,0 +1,52 @@
+---
+# Operating system preparation for every cluster node. Every block is opt-in,
+# so the single-node lab keeps its old behavior when nothing is set.
+
+# NTP servers for chrony. Empty = leave the chrony configuration as it is.
+os_prep_ntp_servers: []
+
+# unchanged | firewalld | disabled
+#   firewalld: install it, open the k3s ports, trust the pod and service CIDRs.
+#   disabled:  stop firewalld (RedHat, Suse) or ufw (Debian).
+# The k3s role also stops firewalld when k3s_disable_firewalld is true, so set
+# that to false when you choose firewalld here.
+os_prep_firewall: unchanged
+os_prep_firewall_tcp_ports: ["80", "443", "6443", "10250", "2379-2380"]
+os_prep_firewall_udp_ports: ["8472"]          # flannel VXLAN
+os_prep_trusted_cidrs: ["10.42.0.0/16", "10.43.0.0/16"]   # k3s pods, services
+
+os_prep_sysctl:
+  fs.inotify.max_user_instances: 8192
+  fs.inotify.max_user_watches: 1048576
+
+os_prep_disable_swap: true
+
+# Kernel modules that k3s needs (kube-proxy, flannel, containerd). Cloud images
+# can ship a minimal module set: Rocky/RHEL 10 GenericCloud has only
+# kernel-modules-core, without xt_*, nft_compat and br_netfilter. The role
+# installs the full module packages and reboots once into a kernel that has
+# them. Set os_prep_allow_reboot: false to fail instead of rebooting.
+os_prep_required_modules:
+  - br_netfilter
+  - overlay
+  - nft_compat
+  - xt_comment
+  - xt_conntrack
+  - xt_mark
+  - xt_MASQUERADE
+  - xt_statistic
+os_prep_boot_modules: [br_netfilter, overlay]
+os_prep_allow_reboot: true
+
+# --- Data disk (opt-in: set data_disk_id as a host var) ---------------------
+# The disk must have no file system. The role turns it into an LVM volume
+# group and mounts one logical volume per entry in data_disk_volumes, before
+# k3s starts. Disk names change between operating systems and controllers, so
+# the disk is found by its name under /dev/disk/by-id.
+data_disk_id: ""                 # for example scsi-0QEMU_QEMU_HARDDISK_byoc-data-fd-a
+data_disk_expected_gib: 0        # GiB (VMware and Harvester sizes); 0 = no check
+data_disk_size_tolerance_pct: 5
+data_disk_vg: byoc
+data_disk_volumes:
+  - {name: rancher, size: 60%VG, mount: /var/lib/rancher}
+  - {name: kubelet, size: 100%FREE, mount: /var/lib/kubelet}

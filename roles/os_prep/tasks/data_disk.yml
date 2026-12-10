@@ -1,0 +1,99 @@
+---
+- name: Set the data disk path
+  ansible.builtin.set_fact:
+    data_disk_dev: "/dev/disk/by-id/{{ data_disk_id }}"
+
+- name: Find the data disk by its ID
+  ansible.builtin.stat:
+    path: "{{ data_disk_dev }}"
+  register: data_disk_stat
+
+- name: Fail if the data disk is missing
+  ansible.builtin.assert:
+    that: data_disk_stat.stat.exists
+    fail_msg: >-
+      {{ data_disk_dev }} does not exist on {{ inventory_hostname }}.
+      Check data_disk_id against: ls -l /dev/disk/by-id/
+    quiet: true
+
+- name: Read the size and the current content of the data disk
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      echo "size=$(lsblk -bdno SIZE {{ data_disk_dev }})"
+      echo "type=$(blkid -o value -s TYPE {{ data_disk_dev }} || true)"
+      echo "vg=$(pvs --noheadings -o vg_name {{ data_disk_dev }} 2>/dev/null | tr -d ' ' || true)"
+    executable: /bin/bash
+  register: data_disk_probe
+  changed_when: false
+
+- name: Parse the data disk facts
+  ansible.builtin.set_fact:
+    data_disk_facts: "{{ dict(data_disk_probe.stdout_lines | map('split', '=', 1)) }}"
+
+- name: Fail if the data disk has the wrong size
+  when: data_disk_expected_gib | int > 0
+  vars:
+    _gb: "{{ (data_disk_facts.size | int) / 1073741824 }}"
+    _min: "{{ (data_disk_expected_gib | float) * (100 - data_disk_size_tolerance_pct | float) / 100 }}"
+    _max: "{{ (data_disk_expected_gib | float) * (100 + data_disk_size_tolerance_pct | float) / 100 }}"
+  ansible.builtin.assert:
+    that: (_gb | float) >= (_min | float) and (_gb | float) <= (_max | float)
+    fail_msg: >-
+      {{ data_disk_dev }} is {{ _gb | float | round(1) }} GiB, but
+      {{ data_disk_expected_gib }} GiB is expected. Is this the right disk?
+    quiet: true
+
+# A disk that is already a physical volume of our volume group is a re-run.
+# Anything else with content may hold someone's data: stop.
+- name: Fail if the data disk already has a file system
+  ansible.builtin.assert:
+    that: >-
+      data_disk_facts.type == '' or
+      (data_disk_facts.type == 'LVM2_member' and data_disk_facts.vg == data_disk_vg)
+    fail_msg: >-
+      {{ data_disk_dev }} already holds '{{ data_disk_facts.type }}'
+      {{ ('(volume group ' + data_disk_facts.vg + ')') if data_disk_facts.vg else '' }}.
+      The playbook only uses an empty disk. Wipe it by hand if it is safe:
+      wipefs -a {{ data_disk_dev }}
+    quiet: true
+
+- name: Create the volume group
+  community.general.lvg:
+    vg: "{{ data_disk_vg }}"
+    pvs: "{{ data_disk_dev }}"
+
+- name: Create the logical volumes
+  community.general.lvol:
+    vg: "{{ data_disk_vg }}"
+    lv: "{{ item.name }}"
+    size: "{{ item.size }}"
+    shrink: false
+  loop: "{{ data_disk_volumes }}"
+
+- name: Create an XFS file system on each logical volume
+  community.general.filesystem:
+    dev: "/dev/{{ data_disk_vg }}/{{ item.name }}"
+    fstype: xfs
+  loop: "{{ data_disk_volumes }}"
+
+- name: Mount the logical volumes
+  ansible.posix.mount:
+    path: "{{ item.mount }}"
+    src: "/dev/{{ data_disk_vg }}/{{ item.name }}"
+    fstype: xfs
+    opts: defaults,noatime
+    state: mounted
+  loop: "{{ data_disk_volumes }}"
+  register: data_disk_mounts
+
+# Only on a new mount: the mount point is still empty, so this is fast.
+- name: Set the SELinux labels on new mount points
+  when:
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+    - item.changed
+  ansible.builtin.command: restorecon -R {{ item.item.mount }}
+  loop: "{{ data_disk_mounts.results }}"
+  loop_control:
+    label: "{{ item.item.mount }}"
+  changed_when: true

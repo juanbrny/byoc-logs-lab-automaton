@@ -13,8 +13,11 @@
     release_namespace: "{{ cnpg_operator_namespace }}"
     create_namespace: true
     update_repo_cache: true
+    values:
+      nodeSelector: "{{ cnpg_node_selector }}"
+      tolerations: "{{ cnpg_tolerations }}"
     wait: true              # GATE: operator ready before applying a Cluster
-    wait_timeout: 180s
+    timeout: 180s
 
 - name: Create database namespace
   kubernetes.core.k8s:
@@ -25,6 +28,7 @@
         name: "{{ cnpg_namespace }}"
 
 - name: Create S3 credentials secret for WAL archiving
+  when: cnpg_backup_enabled | bool
   kubernetes.core.k8s:
     definition:
       apiVersion: v1
@@ -37,7 +41,20 @@
         AWS_ACCESS_KEY_ID: "{{ s3_access_key }}"
         AWS_SECRET_ACCESS_KEY: "{{ s3_secret_key }}"
 
-- name: Apply Postgres Cluster with WAL archiving to S3
+- name: Create the private S3 CA secret for barman
+  when: cnpg_backup_enabled | bool and s3_ca_file | length > 0
+  kubernetes.core.k8s:
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: s3-ca
+        namespace: "{{ cnpg_namespace }}"
+      type: Opaque
+      stringData:
+        ca.crt: "{{ lookup('file', s3_ca_file) }}"
+
+- name: Apply Postgres Cluster (WAL archiving to S3 only if cnpg_backup_enabled)
   kubernetes.core.k8s:
     template: cluster.yaml.j2
   retries: 5              # CNPG webhook can lag the operator deployment
@@ -46,8 +63,36 @@
   until: cnpg_cluster is succeeded
 
 - name: Apply hourly ScheduledBackup
+  when: cnpg_backup_enabled | bool
   kubernetes.core.k8s:
     template: scheduledbackup.yaml.j2
+
+# Applying a template never removes a field. So take the backup block out of
+# an existing Cluster by hand. This turns WAL archiving off.
+- name: Check for a backup block in the Cluster
+  when: not (cnpg_backup_enabled | bool)
+  ansible.builtin.command: >-
+    kubectl get cluster {{ cnpg_cluster_name }} -n {{ cnpg_namespace }}
+    -o jsonpath={.spec.backup}
+  register: cnpg_backup_block
+  changed_when: false
+
+- name: Remove the backup block from the Cluster
+  when: not (cnpg_backup_enabled | bool) and cnpg_backup_block.stdout | length > 0
+  ansible.builtin.command: >-
+    kubectl patch cluster {{ cnpg_cluster_name }} -n {{ cnpg_namespace }}
+    --type=json -p '[{"op": "remove", "path": "/spec/backup"}]'
+  changed_when: true
+
+# Without backups, the old schedule and its Backup objects only cause errors.
+- name: Remove the ScheduledBackup when backups are off
+  when: not (cnpg_backup_enabled | bool)
+  kubernetes.core.k8s:
+    api_version: postgresql.cnpg.io/v1
+    kind: ScheduledBackup
+    name: datadog-hourly-backup
+    namespace: "{{ cnpg_namespace }}"
+    state: absent
 
 - name: Wait for the Postgres cluster to be Ready (can take minutes)
   kubernetes.core.k8s_info:

@@ -13,6 +13,14 @@ spec:
         keyName: api-key
     tags:
       - "env:{{ datadog_env_tag }}"
+    kubelet:
+      tlsVerify: {{ datadog_kubelet_tls_verify | lower }}
+{% if datadog_node_labels_as_tags %}
+    nodeLabelsAsTags: {{ datadog_node_labels_as_tags | to_json }}
+{% endif %}
+{% if datadog_pod_labels_as_tags %}
+    podLabelsAsTags: {{ datadog_pod_labels_as_tags | to_json }}
+{% endif %}
   features:
     clusterChecks:
       enabled: true
@@ -21,3 +29,22 @@ spec:
     logCollection:
       enabled: true
       containerCollectAll: true
+    dogstatsd:
+      hostPortConfig:
+        enabled: true
+        hostPort: {{ datadog_dogstatsd_host_port }}
+  override:
+    nodeAgent:
+{% if datadog_agent_tolerations %}
+      tolerations: {{ datadog_agent_tolerations | to_json }}
+{% endif %}
+{% if datadog_exclude_log_namespaces %}
+      env:
+        - name: DD_CONTAINER_EXCLUDE_LOGS
+          value: "{{ datadog_exclude_log_namespaces | map('regex_replace', '^', 'kube_namespace:') | join(' ') }}"
+{% endif %}
+{% if datadog_agent_resources %}
+      containers:
+        agent:
+          resources: {{ datadog_agent_resources | to_json }}
+{% endif %}

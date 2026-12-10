@@ -7,15 +7,40 @@
 k8s_distro: k3s            # future: rke2, kubeadm, ...
 s3_backend: aistor         # aistor | seaweedfs | external
 
-# Derived from the inventory — do NOT hardcode. The lab_node group must hold
-# exactly one host (asserted in site.yml).
-lab_node_name: "{{ groups['lab_node'][0] }}"
+# Derived from the inventory — do NOT hardcode. lab_node holds every cluster
+# node: one host for the single-node lab, or the k3s_servers + k3s_agents
+# child groups for a multi-node cluster (see inventory/hosts-multinode.yml.example).
+# Without a k3s_servers group, every lab_node host that is not an agent is a server.
+k3s_server_hosts: >-
+  {{ groups['k3s_servers'] | default(groups['lab_node']
+     | difference(groups['k3s_agents'] | default([]))) }}
+k3s_agent_hosts: "{{ groups['k3s_agents'] | default([]) }}"
+# The first server runs cluster-init; the others join it.
+lab_node_name: "{{ k3s_server_hosts[0] }}"
 
-# Node address. Prefer the IP the node reports about itself (facts gathered in
+# --- Per-node placement (host vars in the inventory) ---
+# Shared by the k3s role (registration) and k8s_nodes (keeps them in sync).
+# fd_zone:   failure domain -> topology.kubernetes.io/zone (empty = no zone label)
+# esxi_host: physical host  -> byoc/esxi-host
+# node_role: 'external-services' -> byoc/role label + NoSchedule taint, for
+#            nodes that hold services which are external in production
+#            (CloudNativePG, the load generator).
+fd_zone: ""
+esxi_host: ""
+node_role: ""
+
+k3s_node_labels: >-
+  {{ ((['topology.kubernetes.io/zone=' + fd_zone]) if fd_zone else [])
+     + ((['byoc/esxi-host=' + esxi_host]) if esxi_host else [])
+     + ((['byoc/role=' + node_role]) if node_role else []) }}
+k3s_node_taints: >-
+  {{ (['byoc/role=' + node_role + ':NoSchedule']) if node_role else [] }}
+
+# Address of the first server. Prefer the IP the node reports about itself (facts gathered in
 # play 1); fall back to ansible_host, then the inventory name. With SSM there is
 # no ansible_host (inventory name is an instance id), hence the self-report.
 node_ip: >-
-  {{ hostvars[lab_node_name].ansible_default_ipv4.address
+  {{ hostvars[lab_node_name].ansible_facts.default_ipv4.address
      | default(hostvars[lab_node_name].ansible_host)
      | default(lab_node_name) }}
 
@@ -48,6 +73,32 @@ s3_region: us-east-1
 # that generate or are handed credentials (external, a future rook) publish
 # whatever they got. Either way the result lands here:
 s3_credentials_secret: byoc-s3-credentials
+
+# PEM file (on the workstation) of a private CA that signed the S3 endpoint
+# certificate. Empty = the endpoint uses a publicly trusted certificate.
+# When set, the CA is trusted by mc, CloudNativePG (barman) and BYOC Logs.
+s3_ca_file: ""
+
+# The mc probe also checks that the key cannot write outside s3_buckets. Turn
+# off for stores whose keys are account-wide (for example Scality CloudServer).
+s3_verify_scope: true
+
+# mc reads its config and trusted CAs from this folder. The Bitnami mc
+# image runs as uid 1001 with HOME=/, so the folder is /.mc.
+mc_config_dir: /.mc
+
+# Extra `kubectl run` arguments that mount the s3_ca_file ConfigMap (s3-ca, in
+# s3_namespace) into an mc pod. Set mc_pod to the pod name in the task.
+mc_ca_args: >-
+  {{ ('--override-type=strategic --overrides=' + ({'spec': {
+        'volumes': [{'name': 's3-ca', 'configMap': {'name': 's3-ca'}}],
+        'containers': [{'name': mc_pod | default('mc'),
+          'volumeMounts': [{'name': 's3-ca', 'mountPath': mc_config_dir + '/certs/CAs'}]}]}}
+      | to_json | quote)) if s3_ca_file else '' }}
+
+# Set to true to show task output that holds secrets (S3 keys in MC_HOST).
+# Use it only for one debug run: -e lab_debug_output=true
+lab_debug_output: false
 
 # Skip TLS verification on S3 (adds `mc --insecure`). Needed for self-signed
 # certs; ignored when the scheme is http.
@@ -91,7 +142,11 @@ cnpg_cluster_name: datadog-postgres-cluster
 cnpg_instances: 3                # single-node lab: all 3 share one disk
 cnpg_storage_size: 1Gi
 cnpg_backup_bucket: pgsqlbackups
-cnpg_backup_schedule: "0 */6 * * *"
+# Archive the WAL and take base backups to S3. Turn it off for a throw-away
+# lab: PostgreSQL then keeps no copy outside its own volume. If the database is
+# lost, redeploy the cluster. (Production: keep it on.)
+cnpg_backup_enabled: true
+cnpg_backup_schedule: "0 0 */6 * * *"
 
 # --- BYOC Logs (CloudPrem) ---
 byoc_namespace: byoc-logs
@@ -99,3 +154,10 @@ byoc_data_bucket: byocdata
 byoc_index_root_uri: "s3://byocdata/indexes"
 byoc_pod_size: xlarge
 byoc_indexer_pv_size: 5Gi
+
+# --- Observability Pipelines (OP) Worker: shared with the verify role ---
+op_namespace: op-worker
+op_release_name: op-worker              # also the Service name
+# HTTP Server source. Clients send logs to
+#   http://<op_release_name>.<op_namespace>.svc.cluster.local:<op_http_server_port>
+op_http_server_port: 8080

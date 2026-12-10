@@ -1,0 +1,23 @@
+{{ {
+  'data': {
+    'type': 'pipelines',
+    'attributes': {
+      'name': op_pipeline_name,
+      'config': {
+        'pipeline_type': 'logs',
+        'sources': [{
+          'id': op_pipeline_source_id,
+          'type': 'http_server',
+          'auth_strategy': 'none',
+          'decoding': 'json'
+        }],
+        'processor_groups': [],
+        'destinations': [{
+          'id': op_pipeline_destination_id,
+          'type': 'cloud_prem',
+          'inputs': [op_pipeline_source_id]
+        }]
+      }
+    }
+  }
+} | to_json }}

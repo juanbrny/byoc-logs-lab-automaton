@@ -1,0 +1,96 @@
+---
+# Create or update the OP pipeline through the Datadog API, then publish its ID
+# as op_pipeline_id. The calls run on the control node. The headers carry both
+# keys, so every task hides its output unless lab_debug_output is true.
+- name: Set the Datadog API address and headers
+  ansible.builtin.set_fact:
+    op_api_url: "https://api.{{ datadog_site }}/api/v2/obs-pipelines/pipelines"
+    op_api_headers:
+      DD-API-KEY: "{{ datadog_api_key }}"
+      DD-APPLICATION-KEY: "{{ datadog_app_key }}"
+  no_log: true
+
+- name: Check the pipeline definition with the Datadog API
+  ansible.builtin.uri:
+    url: "{{ op_api_url }}/validate"
+    method: POST
+    headers: "{{ op_api_headers }}"
+    body_format: json
+    body: "{{ lookup('template', 'op-pipeline.json.j2') | from_json }}"
+    status_code: [200]
+  changed_when: false
+  no_log: "{{ not (lab_debug_output | bool) }}"
+
+# The list call has no filter for names, so read the pages and search them.
+# The API allows at most 50 items per page (the OpenAPI file says 100). A page
+# past the end gives an error, so read more pages only when totalCount needs them.
+- name: List the first page of pipelines
+  ansible.builtin.uri:
+    url: "{{ op_api_url }}?page[size]=50&page[number]=0"
+    headers: "{{ op_api_headers }}"
+    status_code: [200]
+  register: op_pipeline_first_page
+  changed_when: false
+  no_log: "{{ not (lab_debug_output | bool) }}"
+
+- name: List the other pages of pipelines
+  ansible.builtin.uri:
+    url: "{{ op_api_url }}?page[size]=50&page[number]={{ item }}"
+    headers: "{{ op_api_headers }}"
+    status_code: [200]
+  loop: "{{ range(1, ((op_pipeline_first_page.json.meta.totalCount | int) / 50) | round(0, 'ceil') | int) | list }}"
+  register: op_pipeline_other_pages
+  changed_when: false
+  no_log: "{{ not (lab_debug_output | bool) }}"
+
+- name: Find the pipeline by name
+  ansible.builtin.set_fact:
+    op_pipeline_matches: >-
+      {{ ([op_pipeline_first_page.json.data]
+          + (op_pipeline_other_pages.results | default([]) | map(attribute='json.data') | list))
+         | flatten
+         | selectattr('attributes.name', 'equalto', op_pipeline_name) | list }}
+  no_log: "{{ not (lab_debug_output | bool) }}"
+
+- name: Stop when several pipelines have the same name
+  ansible.builtin.assert:
+    that: op_pipeline_matches | length <= 1
+    fail_msg: >-
+      {{ op_pipeline_matches | length }} pipelines are named {{ op_pipeline_name }}.
+      Delete the extra ones or set op_pipeline_id to the right ID.
+
+- name: Create the pipeline
+  ansible.builtin.uri:
+    url: "{{ op_api_url }}"
+    method: POST
+    headers: "{{ op_api_headers }}"
+    body_format: json
+    body: "{{ lookup('template', 'op-pipeline.json.j2') | from_json }}"
+    status_code: [201]
+  register: op_pipeline_created
+  when: op_pipeline_matches | length == 0
+  no_log: "{{ not (lab_debug_output | bool) }}"
+
+- name: Update the existing pipeline
+  ansible.builtin.uri:
+    url: "{{ op_api_url }}/{{ op_pipeline_matches[0].id }}"
+    method: PUT
+    headers: "{{ op_api_headers }}"
+    body_format: json
+    body: "{{ lookup('template', 'op-pipeline.json.j2') | from_json }}"
+    status_code: [200]
+  when: op_pipeline_matches | length == 1
+  changed_when: false
+  no_log: "{{ not (lab_debug_output | bool) }}"
+
+- name: Remember the pipeline ID
+  ansible.builtin.set_fact:
+    op_pipeline_id: >-
+      {{ op_pipeline_created.json.data.id
+         if op_pipeline_matches | length == 0
+         else op_pipeline_matches[0].id }}
+  no_log: "{{ not (lab_debug_output | bool) }}"
+
+- name: Show the pipeline
+  ansible.builtin.debug:
+    msg: "OP pipeline {{ op_pipeline_name }} has the ID {{ op_pipeline_id }}."

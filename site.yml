@@ -1,11 +1,13 @@
 ---
 # Full environment: node prep + k8s distro, then everything in-cluster.
+# Works for one node (lab_node with one host) or a multi-node cluster
+# (lab_node with k3s_servers and k3s_agents children).
 # Re-runnable end to end. Useful tag subsets:
-#   ansible-playbook site.yml -t distro
+#   ansible-playbook site.yml -t os_prep,distro
 #   ansible-playbook site.yml -t storage,database
-#   ansible-playbook site.yml -t byoc,verify
+#   ansible-playbook site.yml -t byoc,op,verify
 
-- name: Provision the k8s distro on the lab node
+- name: Provision the k8s distro on the lab nodes
   hosts: lab_node
   become: true
   tasks:
@@ -15,6 +17,13 @@
         apply:
           tags: [preflight]
       tags: [preflight]
+
+    - name: Operating system preparation (packages, NTP, firewall, data disk)
+      ansible.builtin.include_role:
+        name: os_prep
+        apply:
+          tags: [os_prep]
+      tags: [os_prep]
 
     # include_role (not roles:) so the role name can come from group_vars
     - name: Run distro role '{{ k8s_distro }}'
@@ -62,14 +71,24 @@
         quiet: true
       tags: [always]
 
-    - name: Assert the inventory defines exactly one lab node
+    - name: Assert the inventory defines the lab nodes
       ansible.builtin.assert:
         that:
-          - groups['lab_node'] | default([]) | length == 1
+          - groups['lab_node'] | default([]) | length >= 1
+          - k3s_server_hosts | length >= 1
         fail_msg: >-
-          inventory/hosts.yml must define exactly one host under lab_node —
-          node_ip is derived from it. If you have not created it yet:
+          inventory/hosts.yml must define at least one host under lab_node
+          (and at least one server). If you have not created it yet:
           cp inventory/hosts.yml.example inventory/hosts.yml
+      tags: [always]
+
+    - name: Assert k8s work runs on a k3s server
+      ansible.builtin.assert:
+        that:
+          - not (k8s_control_on_node | bool) or inventory_hostname in k3s_server_hosts
+        fail_msg: >-
+          k8s_control must be localhost or a k3s server (it reads
+          /etc/rancher/k3s/k3s.yaml). Point it at the first server.
       tags: [always]
 
     - name: Assert the inventory defines exactly one k8s_control host
@@ -104,6 +123,13 @@
         apply:
           tags: [tooling]
       tags: [tooling]
+
+    - name: Keep node labels and taints in sync with the inventory
+      ansible.builtin.include_role:
+        name: k8s_nodes
+        apply:
+          tags: [nodes]
+      tags: [nodes]
 
     - name: Datadog operator + agent
       ansible.builtin.include_role:
@@ -140,9 +166,38 @@
           tags: [byoc]
       tags: [byoc]
 
+    - name: Observability Pipelines Worker in front of BYOC Logs
+      ansible.builtin.include_role:
+        name: op_worker
+        apply:
+          tags: [op]
+      tags: [op]
+
     - name: End-to-end verification
       ansible.builtin.include_role:
         name: verify
         apply:
           tags: [verify]
       tags: [verify]
+
+    # Not in the default run: it starts the benchmark load. Use -t loadgen.
+    - name: Load generator (ingest through OP, search through the Datadog API)
+      ansible.builtin.include_role:
+        name: loadgen
+        apply:
+          tags: [loadgen]
+      tags: [never, loadgen]
+
+# The Datadog dashboard, notebooks and monitors are created from this machine
+# through the Datadog API. They do not need the cluster VMs.
+- name: Datadog dashboard, notebooks and monitors
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [observability]
+  tasks:
+    - name: Create the Datadog content for BYOC Logs
+      ansible.builtin.include_role:
+        name: datadog_content
+        apply:
+          tags: [observability]

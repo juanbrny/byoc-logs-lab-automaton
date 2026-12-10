@@ -1,2 +1,6 @@
 ---
 verify_pod_timeout: 600s
+
+# Fail when a BYOC Logs or OP component is uneven across zones (more than one
+# pod of difference). Only checked when byoc_zone_spread is true.
+verify_zone_balance: "{{ byoc_zone_spread | default(false) }}"

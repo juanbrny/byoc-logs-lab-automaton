@@ -48,7 +48,7 @@
     update_repo_cache: true
     values: "{{ lookup('template', 'seaweedfs-values.yaml.j2') | from_yaml }}"
     wait: true
-    wait_timeout: 600s
+    timeout: 600s
 
 # CONTRACT GUARD: assert the service the contract promises actually exists
 # before anything tries to resolve it. Turns a chart rename into a clear
@@ -79,6 +79,7 @@
 # Same probe-first idempotency as AIStor: verify the outcome, provision only
 # when the verdict says it's missing, then re-probe as the real verdict.
 - name: Probe bucket access with the app key
+  no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
   vars:
     mc_app_url: "{{ s3_scheme }}://{{ s3_app_access_key }}:{{ s3_app_secret_key }}@{{ s3_host }}:{{ s3_port }}"
   ansible.builtin.command:
@@ -99,6 +100,7 @@
   when: "'RESULT: PASS' not in s3_probe.stdout"
   block:
     - name: Create buckets with the admin identity
+      no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
       vars:
         adm_creds: "{{ seaweedfs_admin_access_key }}:{{ seaweedfs_admin_secret_key }}"
         adm_url: "{{ s3_scheme }}://{{ adm_creds }}@{{ s3_host }}:{{ s3_port }}"
@@ -116,6 +118,7 @@
       until: sw_buckets is succeeded
 
     - name: Re-probe bucket access (must PASS now)
+      no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
       vars:
         mc_app_url: "{{ s3_scheme }}://{{ s3_app_access_key }}:{{ s3_app_secret_key }}@{{ s3_host }}:{{ s3_port }}"
       ansible.builtin.command:

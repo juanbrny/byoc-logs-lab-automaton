@@ -2,3 +2,32 @@
 byoc_release_name: datadog-byoc-logs
 byoc_indexer_replicas: 1
 byoc_searcher_replicas: 1
+
+# ingest | search. phase.yml switches a running cluster between the two.
+byoc_phase: ingest
+
+# Per-phase settings for each chart component. Keys per component:
+#   replicas  - pod count
+#   podSize   - chart preset (indexer and searcher only); sets Quickwit tuning
+#   resources - explicit requests/limits (replaces podSize and its tuning)
+# Components and keys left out keep the chart defaults. A compactor entry with
+# replicas > 0 turns on standalone compactors.
+byoc_phases:
+  ingest: &byoc_single_node
+    indexer: {replicas: "{{ byoc_indexer_replicas }}", podSize: "{{ byoc_pod_size }}"}
+    searcher: {replicas: "{{ byoc_searcher_replicas }}", podSize: "{{ byoc_pod_size }}"}
+  search: *byoc_single_node
+
+# Spread every component with 2 or more pods evenly over
+# topology.kubernetes.io/zone (hard rule) and over nodes (soft rule).
+byoc_zone_spread: false
+
+# Extra chart values, merged last (recursive). For anything not covered above.
+byoc_extra_values: {}
+
+# Where the node keeps its CA bundle. The first file found is extended with
+# s3_ca_file and mounted into the BYOC Logs pods.
+byoc_system_ca_bundles:
+  - /etc/pki/tls/certs/ca-bundle.crt        # RedHat
+  - /etc/ssl/certs/ca-certificates.crt      # Debian, Suse
+  - /var/lib/ca-certificates/ca-bundle.pem  # Suse

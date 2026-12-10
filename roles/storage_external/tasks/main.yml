@@ -24,15 +24,29 @@
       metadata:
         name: "{{ s3_namespace }}"
 
+- name: Publish the private S3 CA for the mc pods
+  when: s3_ca_file | length > 0
+  kubernetes.core.k8s:
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: s3-ca
+        namespace: "{{ s3_namespace }}"
+      data:
+        ca.crt: "{{ lookup('file', s3_ca_file) }}"
+
 - name: Create buckets (only if the key is allowed to)
+  no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
   when: external_s3_create_buckets | bool
   vars:
+    mc_pod: mc-mkbucket
     mc_ext_url: >-
       {{ s3_scheme }}://{{ external_s3_access_key }}:{{ external_s3_secret_key }}@{{ s3_host }}:{{ s3_port }}
   ansible.builtin.command:
     cmd: >
       kubectl run mc-mkbucket --rm -i --restart=Never
-      -n {{ s3_namespace }} --image={{ mc_image }}
+      -n {{ s3_namespace }} --image={{ mc_image }} {{ mc_ca_args }}
       --env=MC_HOST_adm={{ mc_ext_url }}
       --command -- sh -s
     stdin: "{{ lookup('template', playbook_dir + '/templates/mc_make_buckets.sh.j2') }}"
@@ -42,13 +56,15 @@
 # The same verification every other backend must pass — this is what makes an
 # unmanaged store a first-class backend rather than a special case.
 - name: Verify the buckets are usable with the supplied credentials
+  no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
   vars:
+    mc_pod: mc-verify
     mc_ext_url: >-
       {{ s3_scheme }}://{{ external_s3_access_key }}:{{ external_s3_secret_key }}@{{ s3_host }}:{{ s3_port }}
   ansible.builtin.command:
     cmd: >
       kubectl run mc-verify --rm -i --restart=Never
-      -n {{ s3_namespace }} --image={{ mc_image }}
+      -n {{ s3_namespace }} --image={{ mc_image }} {{ mc_ca_args }}
       --env=MC_HOST_s3={{ mc_ext_url }}
       --command -- sh -s
     stdin: "{{ lookup('template', playbook_dir + '/templates/mc_verify.sh.j2') }}"
@@ -71,6 +87,6 @@
   ansible.builtin.debug:
     msg:
       - "backend: external (unmanaged — nothing provisioned)"
-      - "endpoint: {{ s3_endpoint }}"
+      - "endpoint: {{ s3_endpoint }}{{ ' (private CA: ' + s3_ca_file + ')' if s3_ca_file else '' }}"
       - "path-style: {{ s3_force_path_style }} | region: {{ s3_region }}"
       - "buckets: {{ s3_buckets | join(', ') }} (must already exist)"

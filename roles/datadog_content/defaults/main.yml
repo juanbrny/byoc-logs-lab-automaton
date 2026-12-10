@@ -1,0 +1,24 @@
+---
+# Datadog content for BYOC Logs: one dashboard, 28 notebooks and 19 monitors.
+# They come from the Datadog Terraform module below, run on the control machine
+# (not on the cluster VMs). Needs datadog_api_key and datadog_app_key.
+datadog_content_module: >-
+  git::https://github.com/DataDog/terraform-datadog-byoc-observability.git?ref=03c63b785b33dd1dab16283bfc1ec09a7d901cce
+
+# Terraform or OpenTofu, version 1.9 or later (before 2.0). Empty = use
+# `terraform`, else `tofu`, from the PATH.
+datadog_content_binary: ""
+
+# Where the working files and the state go. Keep the state: it lets later runs
+# update the same objects instead of creating copies.
+datadog_content_dir: "{{ playbook_dir }}/.terraform-datadog-content"
+
+datadog_content_notification_handles: []    # for example ["@slack-byoc"]
+datadog_content_paging_handles: []
+datadog_content_monitor_tags: []
+# Set to true to remove everything the module created (decommission).
+datadog_content_destroy: false
+
+# A second dashboard for on-premises setups: nodes, local disks, object storage
+# measured by the BYOC pods, and Kubernetes. It uses no AWS metrics.
+datadog_onprem_dashboard_title: "BYOC infrastructure view (on-prem)"

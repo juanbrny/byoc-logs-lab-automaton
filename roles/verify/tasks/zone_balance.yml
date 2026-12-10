@@ -1,0 +1,22 @@
+---
+- name: Count the pods of each component in each zone
+  ansible.builtin.script:
+    cmd: >-
+      zone_balance.py {{ byoc_namespace }}
+      {{ op_namespace if op_pipeline_id | default('') | length > 0 else '' }}
+    executable: python3
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  register: zone_balance
+  changed_when: false
+  failed_when: false
+
+- name: Show the pods per zone
+  ansible.builtin.debug:
+    var: zone_balance.stdout_lines
+
+- name: Fail when a component is uneven across the zones
+  ansible.builtin.assert:
+    that: zone_balance.rc == 0
+    fail_msg: "A component is uneven across the zones, or a pod is not Running. See above."
+    quiet: true

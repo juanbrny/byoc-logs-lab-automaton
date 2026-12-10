@@ -83,6 +83,12 @@ sudo kubectl get pods -A                     # inspect the cluster
 sudo helm list -A                            # what's deployed, which versions
 ```
 
+## Your own lab
+
+- Put the hosts of your lab in `inventory/<lab>.yml`, and its settings in `group_vars/<lab>/main.yml`. Start from `inventory/hosts-lan.yml.example`. Git ignores these files, so lab details never reach this public repository. Keep them in a private repository.
+- Run the playbook with `ansible-playbook -i inventory/<lab>.yml site.yml`.
+- The `loadgen` role builds the `log-monkey` ingest generator from `vendor/log-monkey/`. This repository does not include that source. Set `log_monkey_src_dir` to your copy, or set `log_monkey_image` to an image every node can pull and `log_monkey_build: false`.
+
 ## Learn more
 
 [README-detailed.md](README-detailed.md) covers the execution models and how

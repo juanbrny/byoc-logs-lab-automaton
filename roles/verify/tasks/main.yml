@@ -1,17 +1,39 @@
 ---
+# A StatefulSet creates its pods one at a time. So `kubectl wait pods` alone
+# can pass while the later indexers do not exist yet.
+- name: List the BYOC workloads
+  ansible.builtin.command: >-
+    kubectl get statefulsets,deployments -n {{ byoc_namespace }} -o name
+  register: byoc_workloads
+  changed_when: false
+
+- name: Wait for each BYOC workload to finish its rollout
+  ansible.builtin.command: >-
+    kubectl rollout status {{ item }} -n {{ byoc_namespace }}
+    --timeout={{ verify_pod_timeout }}
+  loop: "{{ byoc_workloads.stdout_lines }}"
+  changed_when: false
+
 - name: Wait for all BYOC pods to be Ready
   ansible.builtin.command: >
     kubectl wait --for=condition=Ready pods --all
     -n {{ byoc_namespace }} --timeout={{ verify_pod_timeout }}
   changed_when: false
 
+- name: Check that each component is even across the zones
+  when: verify_zone_balance | bool
+  ansible.builtin.include_tasks: zone_balance.yml
+
 - name: Check WAL archiving reached the bucket
+  when: cnpg_backup_enabled | bool
+  no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
   vars:
+    mc_pod: mc-ls-wal
     mc_app_url: "{{ s3_scheme }}://{{ s3_access_key }}:{{ s3_secret_key }}@{{ s3_host }}:{{ s3_port }}"
   ansible.builtin.command:
     cmd: >
       kubectl run mc-ls-wal --rm -i --restart=Never
-      -n {{ s3_namespace }} --image={{ mc_image }}
+      -n {{ s3_namespace }} --image={{ mc_image }} {{ mc_ca_args }}
       --env=MC_HOST_s3={{ mc_app_url }}
       --command -- mc {{ mc_opts }} ls -r s3/{{ cnpg_backup_bucket }}/{{ cnpg_cluster_name }}/
   register: wal_ls
@@ -19,6 +41,7 @@
   failed_when: false
 
 - name: Report WAL archiving status
+  when: cnpg_backup_enabled | bool
   ansible.builtin.debug:
     msg: >-
       {{ 'WAL archiving OK — objects present in s3://' + cnpg_backup_bucket
@@ -42,9 +65,26 @@
         ddtags: "env:homelab"
     status_code: [200, 202]
   register: test_log
+  no_log: true            # the request headers carry the API key
   retries: 6              # indexer may still be warming up right after install
   delay: 10
   until: test_log is succeeded
+
+- name: Send a test log through the OP Worker
+  when: op_pipeline_id | default('') | length > 0
+  ansible.builtin.command:
+    cmd: >-
+      kubectl run curl-op-test --rm -i --restart=Never -n {{ op_namespace }}
+      --image={{ curl_image }} --command -- curl -sS -o /dev/null -w '%{http_code}'
+      -X POST -H 'Content-Type: application/json'
+      --data '[{"message":"Hello from Ansible through the OP Worker","service":"demo","ddsource":"ansible"}]'
+      http://{{ op_release_name }}.{{ op_namespace }}.svc.cluster.local:{{ op_http_server_port }}/
+  register: op_test
+  changed_when: false
+  failed_when: op_test.stdout is not search('^20[0-9]')
+  retries: 6
+  delay: 10
+  until: op_test is succeeded
 
 - name: All good
   ansible.builtin.debug:

@@ -4,6 +4,9 @@ profile: production      # currently passes; keeps the bar high
 exclude_paths:
   - .github/
   - .kubeconfig/
+  - .terraform-datadog-content/
+  - .log-monkey-src/
+  - vendor/
 
 skip_list:
   # kubectl-via-command is deliberate: several checks (ObjectStore health,

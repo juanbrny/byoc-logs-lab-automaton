@@ -22,11 +22,15 @@ else
   echo "  PUT    FAIL"; FAIL=1
 fi
 {% endfor %}
+{% if s3_verify_scope | bool %}
 echo; echo "=== scope check (write outside the contract buckets should be denied) ==="
 if mc {{ mc_opts }} cp /tmp/probe.txt s3/not-allowed-$STAMP/x.txt >/dev/null 2>&1; then
   echo "  WARN: key is NOT scoped — wrote outside!"; FAIL=1
 else
   echo "  ok: blocked outside {{ s3_buckets | join('/') }}"
 fi
+{% else %}
+echo; echo "=== scope check skipped (s3_verify_scope: false)"
+{% endif %}
 echo
 [ "$FAIL" -eq 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"

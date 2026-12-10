@@ -16,7 +16,7 @@
     values:
       license: "{{ aistor_license }}"
     wait: true
-    wait_timeout: 180s
+    timeout: 180s
 
 - name: Deploy object store tenant (single node, single drive, no TLS)
   kubernetes.core.helm:
@@ -55,6 +55,7 @@
   failed_when: s3_svc.resources | length == 0
 
 - name: Probe bucket access with the app key
+  no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
   vars:
     mc_app_url: "{{ s3_scheme }}://{{ s3_app_access_key }}:{{ s3_app_secret_key }}@{{ s3_host }}:{{ s3_port }}"
   ansible.builtin.command:
@@ -75,6 +76,7 @@
   when: "'RESULT: PASS' not in s3_probe.stdout"
   block:
     - name: Create buckets with the root identity
+      no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
       vars:
         mc_root_url: "{{ s3_scheme }}://{{ aistor_root_user }}:{{ aistor_root_password }}@{{ s3_host }}:{{ s3_port }}"
       ansible.builtin.command:
@@ -94,6 +96,7 @@
     # Backend-specific: MinIO/AIStor creates scoped keys after the fact via
     # `mc admin accesskey` (SeaweedFS declares them at deploy time instead).
     - name: Create the scoped app access key
+      no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
       vars:
         mc_root_url: "{{ s3_scheme }}://{{ aistor_root_user }}:{{ aistor_root_password }}@{{ s3_host }}:{{ s3_port }}"
       ansible.builtin.command:
@@ -107,6 +110,7 @@
       changed_when: "'KEY: CREATED' in aistor_key.stdout"
 
     - name: Re-probe bucket access (must PASS now)
+      no_log: "{{ not (lab_debug_output | bool) }}"  # S3 keys in MC_HOST
       vars:
         mc_app_url: "{{ s3_scheme }}://{{ s3_app_access_key }}:{{ s3_app_secret_key }}@{{ s3_host }}:{{ s3_port }}"
       ansible.builtin.command:

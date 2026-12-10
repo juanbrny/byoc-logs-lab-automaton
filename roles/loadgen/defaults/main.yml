@@ -1,0 +1,53 @@
+---
+# Load generator for benchmarks: "log-monkey", the Go log generator.
+# It creates many kinds of realistic log lines: web servers, databases,
+# applications, Kubernetes and cloud services.
+#
+# It sends the lines to the OP Worker HTTP Server source. The OP Worker then
+# forwards them to BYOC Logs. So this tests the whole path: OP, then BYOC
+# Logs, then S3.
+#
+# The image is not public. The role builds it on the load generator node from
+# the source in vendor/log-monkey, then imports it into k3s. The node needs
+# internet access to pull the Go build image and the Go modules. To skip
+# the build, set log_monkey_image to an image that every node can pull, and
+# set log_monkey_build to false.
+loadgen_namespace: loadgen
+
+# Folder on the control machine with the log-monkey source (it holds go.mod).
+# The repository carries a copy in vendor/log-monkey.
+log_monkey_src_dir: "{{ playbook_dir }}/vendor/log-monkey"
+log_monkey_build: true
+# The tag holds a checksum of the source file and the patch version. So a
+# change to the source or the patch builds a new image.
+log_monkey_image: "localhost/log-monkey:{{ log_monkey_src_sum | default('local') }}-ddtags1"
+
+# Where to build. Default: the first k3s agent, else the first server. The Pod
+# is pinned to the same node, because the image only exists there.
+loadgen_node: "{{ (groups['k3s_agents'] | default([]) + [lab_node_name]) | first }}"
+log_monkey_build_dir: /var/tmp/log-monkey-build
+
+# What to send. Each Pod sends log_monkey_rate_mb_s of raw JSON. The default
+# is a very low rate: 0.2 MB/s, about 17 GB per day, per Pod.
+# 1 MB/s is about 86 GB per day. Total rate = rate x replicas.
+log_monkey_rate_mb_s: 0.2
+log_monkey_replicas: 1
+log_monkey_workers: 4          # Go routines per Pod
+log_monkey_batch_size: 500     # log lines per HTTP request
+log_monkey_format: mixed       # json, text or mixed
+
+# The tag that the index filter of BYOC Logs matches. The "simian" index
+# filter in the Datadog UI is splunk_index:*, so any value works.
+log_monkey_ddtags: "splunk_index:log-monkey"
+
+# The OP Worker HTTP Server source listens on "/". Do not add /api/v2/logs.
+log_monkey_target_url: >-
+  http://{{ op_release_name }}.{{ op_namespace }}.svc.cluster.local:{{ op_http_server_port }}
+log_monkey_target_path: /
+
+log_monkey_resources:
+  requests: {cpu: 400m, memory: 256Mi}
+  limits: {cpu: "2", memory: 1Gi}
+
+# Set to absent to stop the load and remove everything.
+loadgen_state: present

@@ -18,6 +18,7 @@
       type: Opaque
       stringData:
         api-key: "{{ datadog_api_key }}"
+  no_log: true            # keep the API key out of the output
 
 # --- Metastore URI: pull CNPG's ready-made URI (password already
 # --- URL-encoded), FQDN-ify the -rw host, normalize the scheme.
@@ -64,6 +65,33 @@
         AWS_ACCESS_KEY_ID: "{{ s3_access_key }}"
         AWS_SECRET_ACCESS_KEY: "{{ s3_secret_key }}"
 
+- name: Build the CA bundle (system bundle plus the private S3 CA)
+  when: s3_ca_file | length > 0
+  block:
+    - name: Find the system CA bundle of the node
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ byoc_system_ca_bundles }}"
+      register: byoc_ca_candidates
+
+    - name: Read the system CA bundle
+      ansible.builtin.slurp:
+        src: "{{ (byoc_ca_candidates.results | selectattr('stat.exists') | first).item }}"
+      register: byoc_system_ca
+
+    - name: Create the CA bundle ConfigMap
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: byoc-logs-ca-bundle
+            namespace: "{{ byoc_namespace }}"
+          data:
+            ca-certificates.crt: |
+              {{ byoc_system_ca.content | b64decode | trim }}
+              {{ lookup('file', s3_ca_file) }}
+
 - name: Add Datadog helm repo
   kubernetes.core.helm_repository:
     name: datadog
@@ -77,7 +105,12 @@
     chart_version: "{{ charts.cloudprem.version }}"
     release_namespace: "{{ byoc_namespace }}"
     update_repo_cache: true
-    values: "{{ lookup('template', 'datadog-values.yaml.j2') | from_yaml }}"
+    # dict2items/rejectattr drops components that rendered empty (null), which
+    # would otherwise replace the chart defaults of that component.
+    values: >-
+      {{ lookup('template', 'datadog-values.yaml.j2') | from_yaml
+         | dict2items | rejectattr('value', 'none') | items2dict
+         | combine(byoc_extra_values, recursive=True) }}
 
 - name: Apply ingress for flavor '{{ ingress_flavor }}'
   ansible.builtin.include_tasks: "ingress_{{ ingress_flavor }}.yml"

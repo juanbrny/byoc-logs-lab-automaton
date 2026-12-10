@@ -1,0 +1,91 @@
+---
+# Build the log-monkey image on the load generator node, then import it into
+# k3s. The node is the only place that needs it, because the Pod is pinned there.
+- name: Read the checksum of the log-monkey source
+  ansible.builtin.stat:
+    path: "{{ log_monkey_src_dir }}/cmd/main.go"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: log_monkey_main
+
+- name: Stop when the log-monkey source is missing
+  ansible.builtin.assert:
+    that: log_monkey_main.stat.exists
+    fail_msg: >-
+      No log-monkey source in {{ log_monkey_src_dir }}. Set log_monkey_src_dir,
+      or set log_monkey_image and log_monkey_build to false.
+
+- name: Name the image after the source checksum
+  ansible.builtin.set_fact:
+    log_monkey_src_sum: "{{ log_monkey_main.stat.checksum[:12] }}"
+
+- name: Check for the image in k3s
+  ansible.builtin.command: >-
+    /usr/local/bin/k3s ctr --namespace k8s.io images ls name=={{ log_monkey_image }}
+  delegate_to: "{{ loadgen_node }}"
+  become: true
+  register: log_monkey_in_k3s
+  changed_when: false
+
+- name: Build and import the log-monkey image
+  when: log_monkey_image not in log_monkey_in_k3s.stdout
+  delegate_to: "{{ loadgen_node }}"
+  become: true
+  block:
+    - name: Install podman and patch
+      ansible.builtin.package:
+        name: [podman, patch]
+        state: present
+
+    - name: Pack the source
+      ansible.builtin.command: >-
+        tar --exclude=.git -czf {{ playbook_dir }}/.log-monkey-src.tar.gz -C {{ log_monkey_src_dir }} .
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: Create the build folder
+      ansible.builtin.file:
+        path: "{{ log_monkey_build_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Unpack the source on the node
+      ansible.builtin.unarchive:
+        src: "{{ playbook_dir }}/.log-monkey-src.tar.gz"
+        dest: "{{ log_monkey_build_dir }}"
+
+    # The tool sends no index tag. The patch adds a ddtags field from LOG_DDTAGS.
+    - name: Patch log-monkey to add the ddtags field
+      ansible.posix.patch:
+        src: log-monkey-ddtags.patch
+        basedir: "{{ log_monkey_build_dir }}"
+        strip: 1
+
+    # The Dockerfile builds for arm64 by default. Use the architecture of the node.
+    - name: Build the image
+      vars:
+        node_arch: "{{ hostvars[loadgen_node].ansible_facts.architecture }}"
+      ansible.builtin.command: >-
+        podman build --tag {{ log_monkey_image }}
+        --build-arg GOARCH_OVERRIDE={{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[node_arch] }}
+        {{ log_monkey_build_dir }}
+      async: 1800
+      poll: 15
+      changed_when: true
+
+    - name: Import the image into k3s
+      ansible.builtin.shell: >-
+        set -o pipefail &&
+        podman save {{ log_monkey_image }} | /usr/local/bin/k3s ctr --namespace k8s.io images import -
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Remove the source and the build cache
+      ansible.builtin.shell: |
+        rm -rf {{ log_monkey_build_dir | quote }}
+        podman image prune --all --force --filter label!=none >/dev/null 2>&1 || true
+        podman builder prune --all --force >/dev/null 2>&1 || true
+      changed_when: false

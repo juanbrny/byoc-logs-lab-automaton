@@ -5,8 +5,11 @@ Catches, without a cluster: undefined vars, malformed YAML/JSON output, and
 templates that silently hardcode a value the contract is supposed to own
 (e.g. an S3 port of 9000 when the active backend listens on 8333).
 """
+import ast
 import glob
 import json
+import re
+import shlex
 import sys
 
 import yaml
@@ -38,6 +41,23 @@ BASE = dict(
     external_s3_force_path_style=True, external_s3_namespace="byoc-s3",
     external_s3_access_key="CIEXTKEY00000000000A",
     external_s3_secret_key="ciextsecret0000000000000000000000000000A",
+    # facts and run-time values used by the multi-node templates
+    inventory_hostname="ci-node",
+    ansible_facts={"default_ipv4": {"address": "10.0.0.10"}},
+    k3s_join_token="ci-token",
+    op_pipeline_id="ci-pipeline",
+    loadgen_node_name="ci-node",
+    log_monkey_src_sum="0123456789ab",
+    lookup=lambda *args, **kwargs: "/home/ci",
+)
+
+# The Ansible filters that templates and group_vars use, for plain Jinja.
+ANSIBLE_FILTERS = dict(
+    difference=lambda a, b: [x for x in a if x not in b],
+    to_json=json.dumps,
+    quote=shlex.quote,
+    regex_replace=lambda value, pattern, repl="": re.sub(pattern, repl, value),
+    bool=lambda value: str(value).lower() in ("true", "yes", "1"),
 )
 
 
@@ -48,15 +68,32 @@ def role_defaults(role):
         return {}
 
 
+def render_value(env, value, mapping):
+    """Render Jinja inside a value, also inside nested dicts and lists."""
+    if isinstance(value, dict):
+        return {k: render_value(env, v, mapping) for k, v in value.items()}
+    if isinstance(value, list):
+        return [render_value(env, v, mapping) for v in value]
+    if isinstance(value, str) and "{{" in value:
+        new = env.from_string(value).render(**mapping).strip()
+        # Ansible turns rendered lists and dicts back into objects
+        if new[:1] in "[{":
+            try:
+                return ast.literal_eval(new)
+            except (ValueError, SyntaxError):
+                pass
+        return new
+    return value
+
+
 def resolve(env, mapping):
     """group_vars/contract values are themselves Jinja — resolve to fixpoint."""
     for _ in range(10):
         changed = False
         for k, v in list(mapping.items()):
-            if isinstance(v, str) and "{{" in v:
-                new = env.from_string(v).render(**mapping)
-                if new != v:
-                    mapping[k], changed = new, True
+            new = render_value(env, v, mapping)
+            if new != v:
+                mapping[k], changed = new, True
         if not changed:
             break
     return mapping
@@ -64,13 +101,14 @@ def resolve(env, mapping):
 
 def main():
     env = Environment(loader=FileSystemLoader("."), undefined=StrictUndefined)
+    env.filters.update(ANSIBLE_FILTERS)
     failures = []
 
     for backend in sorted(BACKENDS):
         contract = yaml.safe_load(open(f"vars/storage_{backend}.yml"))
         v = {**REPO_VARS, **BASE, **contract}
         for role in ("storage_" + backend, "byoc_logs", "cnpg", "datadog_agent",
-                     "k3s", "verify", "preflight"):
+                     "k3s", "verify", "preflight", "os_prep", "op_worker", "loadgen", "datadog_content"):
             v = {**role_defaults(role), **v}
         v = resolve(env, v)
 
@@ -108,8 +146,10 @@ def main():
                     kind = "JSON ok"
                 elif path.endswith(".sh.j2"):
                     kind = "shell ok"
+                elif path.endswith(".tf.j2"):
+                    kind = "Terraform rendered"
                 else:
-                    yaml.safe_load(out)
+                    list(yaml.safe_load_all(out))
                     kind = "YAML ok"
                 # a template that bakes in another backend's port is a bug
                 bad_port = "9000" if str(v["s3_port"]) != "9000" else "8333"

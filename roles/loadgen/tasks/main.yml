@@ -1,0 +1,49 @@
+---
+- name: Remove the load generator
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: Namespace
+    name: "{{ loadgen_namespace }}"
+    state: absent
+    wait: true
+  when: loadgen_state == 'absent'
+
+- name: Deploy the load generator
+  when: loadgen_state == 'present'
+  block:
+    - name: Build the log-monkey image on the load generator node
+      ansible.builtin.include_tasks: build.yml
+      when: log_monkey_build | bool
+
+    # The Pod is pinned by host name. k3s names a node after its host name.
+    - name: Read the host name of the load generator node
+      ansible.builtin.set_fact:
+        loadgen_node_name: "{{ hostvars[loadgen_node].ansible_facts.hostname }}"
+
+    - name: Create the load generator namespace
+      kubernetes.core.k8s:
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ loadgen_namespace }}"
+
+    # Earlier versions of the lab ran simian here. Remove it so that only one
+    # load generator sends logs.
+    - name: Remove the old simian Deployment
+      kubernetes.core.k8s:
+        api_version: apps/v1
+        kind: Deployment
+        name: simian
+        namespace: "{{ loadgen_namespace }}"
+        state: absent
+
+    - name: Start log-monkey
+      kubernetes.core.k8s:
+        definition: "{{ lookup('template', 'log-monkey.yaml.j2') | from_yaml }}"
+        apply: true
+
+    - name: Wait for log-monkey
+      ansible.builtin.command: >-
+        kubectl rollout status deployment/log-monkey -n {{ loadgen_namespace }} --timeout=300s
+      changed_when: false

@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-monkey
+  namespace: {{ loadgen_namespace }}
+  labels: {app.kubernetes.io/name: log-monkey}
+spec:
+  replicas: {{ log_monkey_replicas }}
+  selector:
+    matchLabels: {app.kubernetes.io/name: log-monkey}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: log-monkey}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: {{ loadgen_node_name }}
+      tolerations:
+        - key: byoc/role
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: log-monkey
+          image: {{ log_monkey_image }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: OUTPUT_MODE, value: direct}
+            - {name: DIRECT_ENDPOINT, value: "{{ log_monkey_target_url }}"}
+            - {name: DIRECT_PATH, value: "{{ log_monkey_target_path }}"}
+            - {name: LOG_RATE_MB_S, value: "{{ log_monkey_rate_mb_s }}"}
+            - {name: WORKER_COUNT, value: "{{ log_monkey_workers }}"}
+            - {name: BATCH_SIZE, value: "{{ log_monkey_batch_size }}"}
+            - {name: LOG_FORMAT, value: "{{ log_monkey_format }}"}
+            - {name: LOG_DDTAGS, value: "{{ log_monkey_ddtags }}"}
+          resources: {{ log_monkey_resources | to_json }}

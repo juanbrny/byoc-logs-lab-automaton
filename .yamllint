@@ -15,3 +15,7 @@ rules:
     forbid-implicit-octal: true
 ignore: |
   .kubeconfig/
+  .terraform-datadog-content/
+  .log-monkey-src/
+  vendor/
+  .ansible/

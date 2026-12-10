@@ -12,3 +12,22 @@ local_data_backup/
 *.retry
 *.patch
 *.tar.gz
+
+# ansible-lint cache
+.ansible/
+
+# Terraform working files and state (Datadog content)
+.terraform-datadog-content/
+.log-monkey-src/
+.log-monkey-src.tar.gz
+
+# Lab-specific files stay out of this public repository. Keep them in a
+# private repository: your inventory, your group variables, lab guides, and
+# the log-monkey source (vendor/).
+/inventory/*.yml
+!/inventory/hosts-ssm.yml
+/group_vars/*
+!/group_vars/all/
+/vendor/
+/DEPLOYMENT-GUIDE.md
+/ARCHITECTURE.md

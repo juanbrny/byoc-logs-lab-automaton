@@ -10,15 +10,35 @@ spec:
   instances: {{ cnpg_instances }}
   storage:
     size: {{ cnpg_storage_size }}
+{% if cnpg_storage_class %}
+    storageClass: {{ cnpg_storage_class }}
+{% endif %}
+{% if cnpg_resources %}
+  resources: {{ cnpg_resources | to_json }}
+{% endif %}
+  affinity:
+    enablePodAntiAffinity: {{ cnpg_enable_pod_anti_affinity | lower }}
+{% if cnpg_node_selector %}
+    nodeSelector: {{ cnpg_node_selector | to_json }}
+{% endif %}
+{% if cnpg_tolerations %}
+    tolerations: {{ cnpg_tolerations | to_json }}
+{% endif %}
   bootstrap:
     initdb:
       database: datadog
       owner: datadog
+{% if cnpg_backup_enabled | bool %}
   backup:
     retentionPolicy: "1d" #Avoid WAL to consume all S3 space even with no load on demo cluster
     barmanObjectStore:
       destinationPath: "s3://{{ cnpg_backup_bucket }}/{{ cnpg_cluster_name }}"
       endpointURL: "{{ s3_endpoint }}"
+{% if s3_ca_file %}
+      endpointCA:
+        name: s3-ca
+        key: ca.crt
+{% endif %}
       s3Credentials:
         accessKeyId:
           name: s3-creds
@@ -29,3 +49,4 @@ spec:
       wal:
         compression: gzip
         maxParallel: 1
+{% endif %}

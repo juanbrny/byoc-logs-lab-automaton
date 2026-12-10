@@ -1,0 +1,45 @@
+---
+# Observability Pipelines (OP) Worker in front of BYOC Logs.
+#
+# The pipeline is created through the Datadog API: source "HTTP Server", no
+# processors, destination "Datadog BYOC Logs". It needs an application key.
+#
+# Three ways to run, from the most to the least automatic:
+#   1. datadog_app_key is set: the role finds the pipeline by op_pipeline_name,
+#      creates it when missing, and updates it when it exists.
+#   2. op_pipeline_id is set: the role uses that pipeline and calls no API.
+#   3. Both are empty: the role does nothing.
+#
+# Application key: Datadog > Organization Settings > Application Keys. Use a
+# scoped key with the permissions "Observability Pipelines Read" and
+# "Observability Pipelines Deploy". The API key must also be enabled for
+# Remote Configuration (Organization Settings > Remote Configuration).
+datadog_app_key: ""
+op_pipeline_id: ""
+op_pipeline_name: "byoc-logs-{{ cluster_name }}"
+
+# Component IDs inside the pipeline. The Worker takes the HTTP server address
+# and the BYOC Logs endpoint from environment variables, not from the pipeline.
+op_pipeline_source_id: http-server-source
+op_pipeline_destination_id: byoc-logs-destination
+
+# op_namespace, op_release_name and op_http_server_port are in group_vars/all,
+# because the verify role uses them too.
+
+# BYOC Logs destination: the indexer Service inside the cluster.
+op_byoc_endpoint_url: >-
+  http://{{ byoc_release_name }}-cloudprem-indexer.{{ byoc_namespace }}.svc.cluster.local:7280
+
+# Autoscaling range per phase (byoc_phase). min == max = fixed size.
+op_worker_phases:
+  ingest: {min: 1, max: 1}
+  search: {min: 1, max: 1}
+
+# Requests and limits of each Worker pod. Empty = chart default (2 CPU / 4Gi).
+op_worker_resources: {}
+
+# Spread Workers evenly over zones (hard) and nodes (soft), as for BYOC Logs.
+op_zone_spread: false
+
+# Extra chart values, merged last (recursive).
+op_extra_values: {}

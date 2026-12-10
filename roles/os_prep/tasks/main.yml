@@ -1,0 +1,132 @@
+---
+- name: Set the package list for {{ ansible_facts.os_family }}
+  ansible.builtin.set_fact:
+    os_prep_packages: >-
+      {{ ['chrony', 'lvm2', 'xfsprogs']
+         + (['container-selinux', 'policycoreutils-python-utils']
+            if ansible_facts.os_family in ['RedHat', 'Suse'] else [])
+         + (['kernel-modules', 'kernel-modules-extra']
+            if ansible_facts.os_family == 'RedHat' else [])
+         + (['firewalld'] if os_prep_firewall == 'firewalld' else []) }}
+
+- name: Install the base packages
+  ansible.builtin.package:
+    name: "{{ os_prep_packages }}"
+    state: present
+
+- name: Check the kernel modules that k3s needs
+  ansible.builtin.command: modprobe --dry-run {{ item }}
+  loop: "{{ os_prep_required_modules }}"
+  register: os_prep_modules
+  changed_when: false
+  failed_when: false
+
+- name: Reboot into a kernel that has the modules
+  when: os_prep_modules.results | rejectattr('rc', 'equalto', 0) | list | length > 0
+  block:
+    - name: Fail when a reboot is not allowed
+      ansible.builtin.assert:
+        that: os_prep_allow_reboot | bool
+        fail_msg: >-
+          Missing kernel modules on {{ inventory_hostname }}:
+          {{ os_prep_modules.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | join(', ') }}.
+          Reboot into the newest kernel, or set os_prep_allow_reboot: true.
+        quiet: true
+
+    - name: Reboot
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+
+    - name: Check the kernel modules again
+      ansible.builtin.command: modprobe --dry-run {{ item }}
+      loop: "{{ os_prep_required_modules }}"
+      changed_when: false
+
+- name: Load the k3s kernel modules at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/byoc-k3s.conf
+    content: "{{ os_prep_boot_modules | join('\n') }}\n"
+    mode: "0644"
+
+- name: Load the k3s kernel modules now
+  community.general.modprobe:
+    name: "{{ item }}"
+  loop: "{{ os_prep_boot_modules }}"
+
+- name: Set the kernel parameters
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-byoc.conf
+    reload: true
+  loop: "{{ os_prep_sysctl | dict2items }}"
+
+- name: Turn swap off
+  when: os_prep_disable_swap | bool
+  block:
+    - name: Stop all swap devices
+      ansible.builtin.command: swapoff -a
+      when: ansible_facts.swaptotal_mb | int > 0
+      changed_when: true
+
+    - name: Remove swap from /etc/fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([^#\s]+\s+\S+\s+swap\s+.*)$'
+        replace: '# \1'
+
+- name: Configure chrony
+  when: os_prep_ntp_servers | length > 0
+  block:
+    - name: Write the chrony configuration
+      ansible.builtin.template:
+        src: chrony.conf.j2
+        dest: "{{ '/etc/chrony/chrony.conf' if ansible_facts.os_family == 'Debian' else '/etc/chrony.conf' }}"
+        mode: "0644"
+      register: chrony_conf
+
+    - name: Start chrony
+      ansible.builtin.systemd_service:
+        name: "{{ 'chrony' if ansible_facts.os_family == 'Debian' else 'chronyd' }}"
+        state: "{{ 'restarted' if chrony_conf.changed else 'started' }}"
+        enabled: true
+
+- name: Configure firewalld for k3s
+  when: os_prep_firewall == 'firewalld'
+  block:
+    - name: Start firewalld
+      ansible.builtin.systemd_service:
+        name: firewalld
+        state: started
+        enabled: true
+
+    - name: Open the k3s ports
+      ansible.posix.firewalld:
+        port: "{{ item }}"
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: >-
+        {{ (os_prep_firewall_tcp_ports | map('regex_replace', '$', '/tcp') | list)
+           + (os_prep_firewall_udp_ports | map('regex_replace', '$', '/udp') | list) }}
+
+    - name: Trust the pod and service networks
+      ansible.posix.firewalld:
+        zone: trusted
+        source: "{{ item }}"
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ os_prep_trusted_cidrs }}"
+
+- name: Turn the host firewall off
+  when: os_prep_firewall == 'disabled'
+  ansible.builtin.systemd_service:
+    name: "{{ 'ufw' if ansible_facts.os_family == 'Debian' else 'firewalld' }}"
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Prepare the data disk
+  when: data_disk_id | length > 0
+  ansible.builtin.include_tasks: data_disk.yml

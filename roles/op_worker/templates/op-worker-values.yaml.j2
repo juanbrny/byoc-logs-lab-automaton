@@ -1,0 +1,54 @@
+{% set scale = op_worker_phases[byoc_phase] %}
+fullnameOverride: {{ op_release_name }}
+
+datadog:
+  site: {{ datadog_site }}
+  apiKeyExistingSecret: datadog-secret
+  pipelineId: "{{ op_pipeline_id }}"
+
+podLabels:
+  app.kubernetes.io/component: op-worker
+
+env:
+  - name: DD_OP_SOURCE_HTTP_SERVER_ADDRESS
+    value: "0.0.0.0:{{ op_http_server_port }}"
+  - name: DD_OP_DESTINATION_CLOUDPREM_ENDPOINT_URL
+    value: "{{ op_byoc_endpoint_url }}"
+
+containerPorts:
+  - name: http-server
+    containerPort: {{ op_http_server_port }}
+    protocol: TCP
+
+service:
+  enabled: true
+  type: ClusterIP
+  ports:
+    - name: http-server
+      port: {{ op_http_server_port }}
+      targetPort: {{ op_http_server_port }}
+      protocol: TCP
+
+replicas: {{ scale.min }}
+autoscaling:
+  enabled: {{ (scale.max | int > scale.min | int) | lower }}
+  minReplicas: {{ scale.min }}
+  maxReplicas: {{ scale.max }}
+  targetCPUUtilizationPercentage: 80
+
+{% if op_worker_resources %}
+resources: {{ op_worker_resources | to_json }}
+{% endif %}
+
+{% if op_zone_spread %}
+topologySpreadConstraints:
+{% for key, rule in [('topology.kubernetes.io/zone', 'DoNotSchedule'), ('kubernetes.io/hostname', 'ScheduleAnyway')] %}
+  - maxSkew: 1
+    topologyKey: {{ key }}
+    whenUnsatisfiable: {{ rule }}
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/instance: {{ op_release_name }}
+        app.kubernetes.io/component: op-worker
+{% endfor %}
+{% endif %}

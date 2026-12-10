@@ -1,0 +1,21 @@
+---
+# k3s applies node-label and node-taint only when a node first registers.
+# This role makes the live nodes match the inventory on every run.
+# The k8s node name is the host name of the node.
+- name: Apply the inventory labels to each node
+  ansible.builtin.command: >-
+    kubectl label node {{ hostvars[item].ansible_facts.hostname }} --overwrite
+    {{ hostvars[item].k3s_node_labels | default([]) | join(' ') }}
+  loop: "{{ groups['lab_node'] }}"
+  when: hostvars[item].k3s_node_labels | default([]) | length > 0
+  register: node_label
+  changed_when: "'not labeled' not in node_label.stdout"
+
+- name: Apply the inventory taints to each node
+  ansible.builtin.command: >-
+    kubectl taint node {{ hostvars[item].ansible_facts.hostname }} --overwrite
+    {{ hostvars[item].k3s_node_taints | default([]) | join(' ') }}
+  loop: "{{ groups['lab_node'] }}"
+  when: hostvars[item].k3s_node_taints | default([]) | length > 0
+  register: node_taint
+  changed_when: "'tainted' in node_taint.stdout"

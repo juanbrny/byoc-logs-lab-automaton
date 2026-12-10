@@ -1,0 +1,68 @@
+terraform {
+  required_version = ">= 1.9.0, < 2.0.0"
+  required_providers {
+    datadog = {
+      source  = "DataDog/datadog"
+      version = "~> 4.21.0"
+    }
+    restapi = {
+      source  = "Mastercard/restapi"
+      version = "~> 3.0.0"
+    }
+  }
+}
+
+variable "datadog_api_key" {
+  type      = string
+  sensitive = true
+}
+
+variable "datadog_app_key" {
+  type      = string
+  sensitive = true
+}
+
+provider "datadog" {
+  api_url = "https://api.{{ datadog_site }}/"
+  api_key = var.datadog_api_key
+  app_key = var.datadog_app_key
+}
+
+provider "restapi" {
+  uri                  = "https://api.{{ datadog_site }}"
+  write_returns_object = true
+  rate_limit           = 2
+  timeout              = 60
+  headers = {
+    DD-API-KEY         = var.datadog_api_key
+    DD-APPLICATION-KEY = var.datadog_app_key
+    Content-Type       = "application/json"
+  }
+}
+
+module "byoc" {
+  source = "{{ datadog_content_module }}"
+
+  datadog_site         = "{{ datadog_site }}"
+  kube_namespace       = "{{ byoc_namespace }}"
+  notification_handles = {{ datadog_content_notification_handles | to_json }}
+  paging_handles       = {{ datadog_content_paging_handles | to_json }}
+  monitor_tags         = {{ datadog_content_monitor_tags | to_json }}
+}
+
+# Second dashboard for on-premises setups. Ansible renders the JSON file.
+resource "datadog_dashboard_json" "onprem" {
+  dashboard = file("${path.module}/onprem-dashboard.json")
+}
+
+output "onprem_dashboard_url" {
+  value = "https://app.{{ datadog_site }}${datadog_dashboard_json.onprem.url}"
+}
+
+output "dashboard_url" {
+  value = module.byoc.dashboard_url
+}
+
+output "start_here_url" {
+  value = module.byoc.start_here_url
+}

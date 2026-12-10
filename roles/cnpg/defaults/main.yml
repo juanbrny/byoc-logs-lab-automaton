@@ -1,3 +1,18 @@
 ---
 cnpg_helm_repo: https://cloudnative-pg.github.io/charts
 cnpg_operator_namespace: cnpg-system
+
+# --- Placement (empty = schedule anywhere, the single-node default) ---
+# For the multi-node layout, pin the operator and the instances to the
+# external-services node:
+#   cnpg_node_selector: {byoc/role: external-services}
+#   cnpg_tolerations: [{key: byoc/role, operator: Equal, value: external-services, effect: NoSchedule}]
+cnpg_node_selector: {}
+cnpg_tolerations: []
+# CNPG spreads instances over nodes by default. Off when they share one node.
+cnpg_enable_pod_anti_affinity: true
+
+# Requests and limits of each Postgres instance. Empty = no requests.
+cnpg_resources: {}
+# Storage class of the instance volumes. Empty = the cluster default.
+cnpg_storage_class: ""

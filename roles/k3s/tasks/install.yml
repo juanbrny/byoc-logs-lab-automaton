@@ -1,0 +1,34 @@
+---
+- name: Create the k3s configuration directory
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    mode: "0755"
+
+- name: Write the k3s configuration
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: /etc/rancher/k3s/config.yaml
+    mode: "0600"
+  register: k3s_config
+
+- name: Install k3s as {{ k3s_mode ~ " " ~ k3s_version }}
+  when: k3s_version not in (k3s_current.stdout | default(''))
+  ansible.builtin.command: "{{ k3s_install_dir }}/install.sh"
+  environment:
+    INSTALL_K3S_VERSION: "{{ k3s_version }}"
+    INSTALL_K3S_EXEC: "{{ k3s_mode }}"
+  register: k3s_install
+  changed_when: true
+  throttle: 1
+
+# k3s reads the file only at start. Note: node-label and node-taint apply only
+# when a node registers; the k8s_nodes role keeps them in sync afterwards.
+- name: Restart k3s to apply a configuration change
+  when:
+    - k3s_config.changed
+    - k3s_install is skipped
+  ansible.builtin.systemd_service:
+    name: "{{ k3s_service }}"
+    state: restarted
+  throttle: 1

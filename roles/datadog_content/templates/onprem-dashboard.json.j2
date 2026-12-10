@@ -1,0 +1,113 @@
+{#- Companion dashboard for BYOC on-premises: node, disk, object storage and
+    Kubernetes views. It uses no AWS metrics. Each widget is one line in a
+    list: [type, title, queries, formulas]. A query is [name, query].
+    Types: ts (time series), top (top list), val (single value). -#}
+{%- set sys = "$cluster_name,$host" -%}
+{%- set sysdev = "$cluster_name,$host,$device" -%}
+{%- set k8s = "$cluster_name,$kube_namespace,$host" -%}
+{%- set qw = "$cluster_name,kube_namespace:" ~ byoc_namespace -%}
+{%- set sections = [] -%}
+
+{%- set w = [] -%}
+{%- set _ = w.append(["val", "Nodes ready", [["a", "sum:kubernetes_state.node.by_condition{$cluster_name,condition:ready,status:true}"]], [["a", "ready"]]]) -%}
+{%- set _ = w.append(["val", "Pods running", [["a", "sum:kubernetes.pods.running{" ~ sys ~ "}"]], [["a", "running"]]]) -%}
+{%- set _ = w.append(["ts", "CPU used (%) by node", [["a", "avg:system.cpu.idle{" ~ sys ~ "} by {host}"]], [["100 - a", "cpu used"]]]) -%}
+{%- set _ = w.append(["ts", "CPU wait on disk and CPU stolen by the hypervisor (%)", [["a", "avg:system.cpu.iowait{" ~ sys ~ "} by {host}"], ["b", "avg:system.cpu.stolen{" ~ sys ~ "} by {host}"]], [["a", "iowait"], ["b", "stolen"]]]) -%}
+{%- set _ = w.append(["ts", "Memory used (%) by node", [["a", "avg:system.mem.pct_usable{" ~ sys ~ "} by {host}"]], [["(1 - a) * 100", "memory used"]]]) -%}
+{%- set _ = w.append(["ts", "Load average per core (5 minutes)", [["a", "avg:system.load.norm.5{" ~ sys ~ "} by {host}"]], [["a", "load"]]]) -%}
+{%- set _ = w.append(["ts", "Network received (bytes/s) by node", [["a", "avg:system.net.bytes_rcvd{" ~ sys ~ "} by {host}"]], [["a", "received"]]]) -%}
+{%- set _ = w.append(["ts", "Network sent (bytes/s) by node", [["a", "avg:system.net.bytes_sent{" ~ sys ~ "} by {host}"]], [["a", "sent"]]]) -%}
+{%- set _ = w.append(["ts", "Pods running by node", [["a", "sum:kubernetes.pods.running{" ~ sys ~ "} by {host}"]], [["a", "pods"]]]) -%}
+{%- set _ = sections.append(["Nodes (the VMs or servers under Kubernetes)", w]) -%}
+
+{%- set w = [] -%}
+{%- set _ = w.append(["ts", "Disk space used (%) by device", [["a", "avg:system.disk.in_use{" ~ sysdev ~ "} by {host,device}"]], [["a * 100", "used"]]]) -%}
+{%- set _ = w.append(["ts", "Inodes used (%) by device", [["a", "avg:system.fs.inodes.in_use{" ~ sysdev ~ "} by {host,device}"]], [["a * 100", "inodes used"]]]) -%}
+{%- set _ = w.append(["ts", "Read operations per second", [["a", "avg:system.io.r_s{" ~ sysdev ~ "} by {host,device}"]], [["a", "reads/s"]]]) -%}
+{%- set _ = w.append(["ts", "Write operations per second", [["a", "avg:system.io.w_s{" ~ sysdev ~ "} by {host,device}"]], [["a", "writes/s"]]]) -%}
+{%- set _ = w.append(["ts", "Read throughput (bytes/s)", [["a", "avg:system.io.rkb_s{" ~ sysdev ~ "} by {host,device}"]], [["a * 1024", "read"]]]) -%}
+{%- set _ = w.append(["ts", "Write throughput (bytes/s)", [["a", "avg:system.io.wkb_s{" ~ sysdev ~ "} by {host,device}"]], [["a * 1024", "write"]]]) -%}
+{%- set _ = w.append(["ts", "Read latency (ms)", [["a", "avg:system.io.r_await{" ~ sysdev ~ "} by {host,device}"]], [["a", "read await"]]]) -%}
+{%- set _ = w.append(["ts", "Write latency (ms)", [["a", "avg:system.io.w_await{" ~ sysdev ~ "} by {host,device}"]], [["a", "write await"]]]) -%}
+{%- set _ = w.append(["ts", "Disk busy (%)", [["a", "avg:system.io.util{" ~ sysdev ~ "} by {host,device}"]], [["a", "busy"]]]) -%}
+{%- set _ = w.append(["ts", "Average queue size", [["a", "avg:system.io.avg_q_sz{" ~ sysdev ~ "} by {host,device}"]], [["a", "queue"]]]) -%}
+{%- set _ = w.append(["ts", "Container disk reads by namespace (bytes/s)", [["a", "sum:container.io.read{" ~ k8s ~ "} by {kube_namespace}"]], [["a", "read"]]]) -%}
+{%- set _ = w.append(["ts", "Container disk writes by namespace (bytes/s)", [["a", "sum:container.io.write{" ~ k8s ~ "} by {kube_namespace}"]], [["a", "write"]]]) -%}
+{%- set _ = w.append(["ts", "Container disk operations by namespace (per second)", [["a", "sum:container.io.read.operations{" ~ k8s ~ "} by {kube_namespace}"], ["b", "sum:container.io.write.operations{" ~ k8s ~ "} by {kube_namespace}"]], [["a", "read ops"], ["b", "write ops"]]]) -%}
+{%- set _ = sections.append(["Local disks", w]) -%}
+
+{%- set w = [] -%}
+{%- set _ = w.append(["ts", "Requests per second", [["a", "sum:quickwit_storage_object_storage_gets_total{" ~ qw ~ "}.as_rate()"], ["b", "sum:quickwit_storage_object_storage_puts_total{" ~ qw ~ "}.as_rate()"]], [["a", "GET"], ["b", "PUT"]]]) -%}
+{%- set _ = w.append(["ts", "Requests per second by operation", [["a", "sum:quickwit_storage_object_storage_requests_total{" ~ qw ~ "} by {action}.as_rate()"]], [["a", "requests"]]]) -%}
+{%- set _ = w.append(["ts", "Latency, average by operation", [["a", "avg:quickwit_storage_object_storage_request_duration_seconds{" ~ qw ~ "} by {action}"]], [["a", "average"]]]) -%}
+{%- set _ = w.append(["ts", "Latency, maximum by operation", [["a", "max:quickwit_storage_object_storage_request_duration_seconds{" ~ qw ~ "} by {action}"]], [["a", "maximum"]]]) -%}
+{%- set _ = w.append(["ts", "Download throughput (bytes/s)", [["a", "sum:quickwit_storage_object_storage_download_num_bytes{" ~ qw ~ "}.as_rate()"]], [["a", "download"]]]) -%}
+{%- set _ = w.append(["ts", "Upload throughput (bytes/s)", [["a", "sum:quickwit_storage_object_storage_upload_num_bytes{" ~ qw ~ "}.as_rate()"]], [["a", "upload"]]]) -%}
+{%- set _ = w.append(["ts", "Failed requests", [["a", "sum:quickwit_storage_object_storage_get_errors_total{" ~ qw ~ "}.as_count()"], ["b", "sum:quickwit_storage_object_storage_put_errors_total{" ~ qw ~ "}.as_count()"]], [["a", "GET errors"], ["b", "PUT errors"]]]) -%}
+{%- set _ = w.append(["ts", "Retried GET attempts by error class", [["a", "sum:quickwit_storage_object_storage_get_attempt_errors_total{" ~ qw ~ "} by {class}.as_count()"]], [["a", "retries"]]]) -%}
+{%- set _ = w.append(["ts", "Retried PUT attempts by error class", [["a", "sum:quickwit_storage_object_storage_put_attempt_errors_total{" ~ qw ~ "} by {class}.as_count()"]], [["a", "retries"]]]) -%}
+{%- set _ = w.append(["ts", "GET slices in flight", [["a", "sum:quickwit_storage_object_storage_get_slice_in_flight_count{" ~ qw ~ "}"]], [["a", "in flight"]]]) -%}
+{%- set _ = sections.append(["Object storage, measured by the BYOC pods (client side)", w]) -%}
+
+{%- set w = [] -%}
+{%- set _ = w.append(["ts", "CPU by namespace (cores)", [["a", "sum:container.cpu.usage{" ~ k8s ~ "} by {kube_namespace}"]], [["a / 1000000000", "cpu"]]]) -%}
+{%- set _ = w.append(["ts", "Memory in use by namespace (working set)", [["a", "sum:container.memory.working_set{" ~ k8s ~ "} by {kube_namespace}"]], [["a", "memory"]]]) -%}
+{%- set _ = w.append(["ts", "CPU throttled time by namespace", [["a", "sum:container.cpu.throttled{" ~ k8s ~ "} by {kube_namespace}.as_rate()"]], [["a", "throttled"]]]) -%}
+{%- set _ = w.append(["ts", "Out-of-memory kills by namespace", [["a", "sum:container.memory.oom_events{" ~ k8s ~ "} by {kube_namespace}.as_count()"]], [["a", "oom"]]]) -%}
+{%- set _ = w.append(["ts", "Network received by namespace (bytes/s)", [["a", "sum:container.net.rcvd{" ~ k8s ~ "} by {kube_namespace}"]], [["a", "received"]]]) -%}
+{%- set _ = w.append(["ts", "Network sent by namespace (bytes/s)", [["a", "sum:container.net.sent{" ~ k8s ~ "} by {kube_namespace}"]], [["a", "sent"]]]) -%}
+{%- set _ = w.append(["ts", "Pods by phase", [["a", "sum:kubernetes_state.pod.status_phase{$cluster_name,$kube_namespace} by {pod_phase}"]], [["a", "pods"]]]) -%}
+{%- set _ = w.append(["ts", "Deployments: desired and available replicas", [["a", "sum:kubernetes_state.deployment.replicas_desired{$cluster_name,$kube_namespace} by {kube_deployment}"], ["b", "sum:kubernetes_state.deployment.replicas_available{$cluster_name,$kube_namespace} by {kube_deployment}"]], [["a", "desired"], ["b", "available"]]]) -%}
+{%- set _ = w.append(["top", "Top pods by CPU (cores)", [["a", "sum:container.cpu.usage{" ~ k8s ~ "} by {pod_name}"]], [["a / 1000000000", "cpu"]]]) -%}
+{%- set _ = w.append(["top", "Top pods by memory", [["a", "sum:container.memory.working_set{" ~ k8s ~ "} by {pod_name}"]], [["a", "memory"]]]) -%}
+{%- set _ = w.append(["top", "Container restarts by pod", [["a", "max:kubernetes_state.container.restarts{$cluster_name,$kube_namespace} by {pod_name}"]], [["a", "restarts"]]]) -%}
+{%- set _ = sections.append(["Kubernetes by namespace (" ~ byoc_namespace ~ ", " ~ op_namespace ~ ", database, load generator)", w]) -%}
+
+{%- set widgets = [{"definition": {"type": "note", "background_color": "gray", "font_size": "14", "text_align": "left", "show_tick": false, "tick_pos": "50%", "tick_edge": "left",
+  "content": "This dashboard shows the infrastructure under BYOC Logs when it runs on-premises. It uses no AWS metrics.\n\n- **Nodes and Local disks:** the Datadog Agent on each node reports them.\n- **Object storage:** the BYOC pods measure each request to the S3 server. No tool runs inside the S3 server.\n- **Kubernetes:** metrics by namespace for BYOC Logs, the OP Worker, the database and the load generator.\n\nUse the variables above to filter by node, disk device or namespace. The dashboard **BYOC Health & Troubleshooting** holds the BYOC service view and the monitors."}, "layout": {"x": 0, "y": 0, "width": 12, "height": 3}}] -%}
+{%- set pos = namespace(y=3) -%}
+{%- for title, items in sections -%}
+  {%- set children = [] -%}
+  {%- for kind, wtitle, queries, formulas in items -%}
+    {%- set idx = loop.index0 -%}
+    {%- set qs = [] -%}
+    {%- for name, query in queries -%}
+      {%- set q = {"data_source": "metrics", "name": name, "query": query} -%}
+      {%- if kind == "val" -%}{%- set _ = q.update({"aggregator": "last"}) -%}{%- endif -%}
+      {%- set _ = qs.append(q) -%}
+    {%- endfor -%}
+    {%- set fs = [] -%}
+    {%- for formula, alias in formulas -%}
+      {%- set f = {"formula": formula, "alias": alias} -%}
+      {%- if kind == "top" -%}{%- set _ = f.update({"limit": {"count": 10, "order": "desc"}}) -%}{%- endif -%}
+      {%- set _ = fs.append(f) -%}
+    {%- endfor -%}
+    {%- if kind == "ts" -%}
+      {%- set req = {"queries": qs, "formulas": fs, "response_format": "timeseries", "display_type": "line"} -%}
+      {%- set d = {"type": "timeseries", "title": wtitle, "show_legend": true, "legend_layout": "auto", "requests": [req]} -%}
+    {%- elif kind == "top" -%}
+      {%- set req = {"queries": qs, "formulas": fs, "response_format": "scalar"} -%}
+      {%- set d = {"type": "toplist", "title": wtitle, "requests": [req]} -%}
+    {%- else -%}
+      {%- set req = {"queries": qs, "formulas": fs, "response_format": "scalar"} -%}
+      {%- set d = {"type": "query_value", "title": wtitle, "precision": 0, "autoscale": true, "requests": [req]} -%}
+    {%- endif -%}
+    {%- set _ = children.append({"definition": d, "layout": {"x": (idx % 3) * 4, "y": (idx // 3) * 2, "width": 4, "height": 2}}) -%}
+  {%- endfor -%}
+  {%- set rows = ((items | length) + 2) // 3 -%}
+  {%- set _ = widgets.append({"definition": {"type": "group", "title": title, "background_color": "blue", "layout_type": "ordered", "show_title": true, "widgets": children}, "layout": {"x": 0, "y": pos.y, "width": 12, "height": rows * 2 + 1}}) -%}
+  {%- set pos.y = pos.y + rows * 2 + 1 -%}
+{%- endfor -%}
+{{ {
+  "title": datadog_onprem_dashboard_title,
+  "description": "Nodes, local disks, object storage and Kubernetes for BYOC Logs on-premises. Created by the byoc-logs-lab-automaton project.",
+  "layout_type": "ordered",
+  "reflow_type": "fixed",
+  "template_variables": [
+    {"name": "cluster_name", "prefix": "kube_cluster_name", "defaults": ["*"]},
+    {"name": "host", "prefix": "host", "defaults": ["*"]},
+    {"name": "device", "prefix": "device", "defaults": ["*"]},
+    {"name": "kube_namespace", "prefix": "kube_namespace", "defaults": ["*"]}
+  ],
+  "widgets": widgets
+} | to_json }}

@@ -2,3 +2,9 @@
 k3s_version: "v1.35.6+k3s1"   # pinned one release behind latest, on purpose
 k3s_install_dir: /root/_k3s_
 k3s_disable_firewalld: true   # lab only — simplifies NodePort access
+
+# kubelet reservations, for example
+#   k3s_system_reserved: "cpu=1,memory=4Gi"
+#   k3s_kube_reserved:   "cpu=2,memory=4Gi"
+k3s_system_reserved: ""
+k3s_kube_reserved: ""

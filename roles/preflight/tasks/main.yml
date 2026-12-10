@@ -13,8 +13,8 @@
 
     - name: Report and assert
       vars:
-        pf_vcpu: "{{ ansible_processor_vcpus }}"
-        pf_ram_gb: "{{ (ansible_memtotal_mb / 1024) | round(1) }}"
+        pf_vcpu: "{{ ansible_facts.processor_vcpus }}"
+        pf_ram_gb: "{{ (ansible_facts.memtotal_mb / 1024) | round(1) }}"
         pf_disk_gb: "{{ pf_df.stdout_lines[1].split()[3] | regex_replace('G$', '') }}"
       block:
         - name: Show what the node has
@@ -50,6 +50,7 @@
       - "'CONFIRM_ME' not in _chart_versions"
       - k3s_version is defined and k3s_version | length > 0
       - "':latest' not in mc_image"
+      - "':latest' not in curl_image"
       - mc_image is defined and mc_image | length > 0
     fail_msg: >-
       Unpinned or unconfirmed versions in group_vars/all/versions.yml.

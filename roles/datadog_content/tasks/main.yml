@@ -1,0 +1,61 @@
+---
+- name: Skip the Datadog content without an application key
+  ansible.builtin.debug:
+    msg: datadog_app_key is empty, so the dashboard, notebooks and monitors are not created.
+  when: datadog_app_key | length == 0
+
+- name: Create the Datadog content
+  when: datadog_app_key | length > 0
+  block:
+    - name: Find the Terraform or OpenTofu program
+      ansible.builtin.shell: >-
+        {{ datadog_content_binary | quote if datadog_content_binary | length > 0
+           else 'command -v terraform || command -v tofu' }}
+      register: dc_binary
+      changed_when: false
+      failed_when: dc_binary.rc != 0 or dc_binary.stdout_lines | length == 0
+      args:
+        executable: /bin/bash
+
+    - name: Create the working folder
+      ansible.builtin.file:
+        path: "{{ datadog_content_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Write the Terraform file
+      ansible.builtin.template:
+        src: main.tf.j2
+        dest: "{{ datadog_content_dir }}/main.tf"
+        mode: "0600"
+
+    # The keys go in as environment variables, so they never reach a file or
+    # the command line.
+    - name: Write the on-premises dashboard
+      ansible.builtin.template:
+        src: onprem-dashboard.json.j2
+        dest: "{{ datadog_content_dir }}/onprem-dashboard.json"
+        mode: "0600"
+
+    - name: Apply the Datadog content
+      community.general.terraform:
+        project_path: "{{ datadog_content_dir }}"
+        binary_path: "{{ dc_binary.stdout_lines[0] }}"
+        state: "{{ 'absent' if datadog_content_destroy | bool else 'present' }}"
+        force_init: true
+        init_reconfigure: true
+        lock: true
+      environment:
+        TF_VAR_datadog_api_key: "{{ datadog_api_key }}"
+        TF_VAR_datadog_app_key: "{{ datadog_app_key }}"
+        TF_IN_AUTOMATION: "1"
+      register: dc_apply
+      no_log: "{{ not (lab_debug_output | bool) }}"
+
+    - name: Show the Datadog links
+      ansible.builtin.debug:
+        msg:
+          - "Dashboard: {{ dc_apply.outputs.dashboard_url.value }}"
+          - "Start here runbook: {{ dc_apply.outputs.start_here_url.value }}"
+          - "On-premises infrastructure dashboard: {{ dc_apply.outputs.onprem_dashboard_url.value }}"
+      when: not (datadog_content_destroy | bool)

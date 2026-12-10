@@ -1,0 +1,37 @@
+# Managed by Ansible (k3s role). k3s reads this file at start.
+{% set is_primary = inventory_hostname == lab_node_name %}
+{% set is_server = inventory_hostname in k3s_server_hosts %}
+{% if is_server and is_primary and k3s_server_hosts | length > 1 %}
+cluster-init: true
+{% endif %}
+{% if not is_primary %}
+server: "https://{{ node_ip }}:6443"
+token: "{{ k3s_join_token }}"
+{% endif %}
+node-ip: "{{ ansible_facts.default_ipv4.address }}"
+{% if is_server %}
+tls-san:
+  - "{{ ansible_facts.default_ipv4.address }}"
+  - "{{ node_ip }}"
+{% endif %}
+{% if k3s_node_labels | length > 0 %}
+node-label:
+{% for label in k3s_node_labels %}
+  - "{{ label }}"
+{% endfor %}
+{% endif %}
+{% if k3s_node_taints | length > 0 %}
+node-taint:
+{% for taint in k3s_node_taints %}
+  - "{{ taint }}"
+{% endfor %}
+{% endif %}
+{% if k3s_system_reserved or k3s_kube_reserved %}
+kubelet-arg:
+{% if k3s_system_reserved %}
+  - "system-reserved={{ k3s_system_reserved }}"
+{% endif %}
+{% if k3s_kube_reserved %}
+  - "kube-reserved={{ k3s_kube_reserved }}"
+{% endif %}
+{% endif %}
